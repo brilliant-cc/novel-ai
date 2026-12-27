@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Obsidian 小说工作台</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&family=LXGW+WenKai:wght@300;400;700&display=swap" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div id="login-gate" class="hidden"></div>
+    <div class="backdrop-noise"></div>
+    <div class="backdrop-grid"></div>
+
+    <main class="app-shell">
+      <section class="hero-band">
+        <div class="hero-copy">
+          <p class="eyebrow">Single-Author Writing Desk / 单人写作工作台</p>
+          <h1>你的单人 Obsidian 小说工作台</h1>
+          <p class="hero-text">
+            把作者画像、作品讨论、章节草稿和对象网络收进同一个编辑台里，让日常使用更像写作，而不是操作工具。
+          </p>
+        </div>
+        <div class="hero-aside panel panel-hero">
+          <div class="hero-aside-top">
+            <p class="mini-label">Workspace</p>
+            <button id="theme-toggle" class="ghost theme-btn" type="button" title="切换日间/夜间模式">
+              <span class="theme-icon">☽</span>
+            </button>
+          </div>
+          <div class="hero-stat">
+            <span class="hero-stat-value">单人</span>
+            <span class="hero-stat-label">工作方式</span>
+          </div>
+          <div class="hero-stat">
+            <span class="hero-stat-value">Obsidian</span>
+            <span class="hero-stat-label">记忆底稿</span>
+          </div>
+          <div class="hero-note">
+            页面负责协作、判断和归档，长期资料仍然沉淀回你的 vault。
+          </div>
+        </div>
+      </section>
+
+      <section id="app-panel" class="workspace-layout">
+        <aside class="writing-column panel">
+          <div class="panel-heading">
+            <div>
+              <p class="section-tag">Draft Desk</p>
+              <h2>章节草稿</h2>
+            </div>
+            <div class="toolbar-inline">
+              <select id="draft-project-select">
+                <option value="">选择作品</option>
+              </select>
+              <button id="new-chapter-btn" class="ghost" type="button">新建章节</button>
+              <button id="reload-drafts-btn" class="ghost" type="button" title="从 Obsidian 重新加载章节">刷新</button>
+              <button id="import-file-btn" class="ghost" type="button" title="从 Obsidian vault 导入已有文件">导入</button>
+            </div>
+          </div>
+
+          <div class="chapter-list" id="chapter-list">
+            <p class="empty-copy">选择作品后，这里会显示当前手稿目录。</p>
+          </div>
+
+          <div class="editor-frame">
+            <div class="editor-toolbar">
+              <input id="chapter-title" type="text" placeholder="章节标题">
+              <div class="editor-meta">
+                <span id="word-count" class="word-count">0 字</span>
+                <span id="save-status" class="save-status">未保存</span>
+              </div>
+              <button id="send-selection-btn" class="ghost" type="button" title="将选中文本发送给 AI">发送选区到 AI</button>
+            </div>
+            <textarea id="draft-editor" placeholder="在这里开始写作，或继续整理你的章节草稿。"></textarea>
+          </div>
+        </aside>
+
+        <section class="conversation-column">
+          <div class="conversation-stack">
+            <section class="panel feature-panel">
+              <div class="panel-heading">
+                <div>
+                  <p class="section-tag">Project Discussion</p>
+                  <h2>作品讨论</h2>
+                </div>
+                <button id="discussion-close-session" class="ghost" type="button">结束讨论并归档</button>
+              </div>
+
+              <div class="compact-grid">
+                <label>
+                  绑定作品
+                  <select id="discussion-project-select">
+                    <option value="">暂不绑定作品</option>
+                  </select>
+                </label>
+                <label>
+                  讨论目标
+                  <input id="discussion-goal" type="text" placeholder="例如：确定第一章开局 / 聊清世界观入口">
+                </label>
+              </div>
+
+              <label class="full-field">
+                讨论重点
+                <input id="discussion-constraints" type="text" placeholder="用 / 分隔，例如：更悬疑 / 不要解释太满 / 关系更顶">
+              </label>
+
+              <div class="compact-grid triple">
+                <label>
+                  沉淀目标
+                  <select id="discussion-target-type">
+                    <option value="auto">自动判断</option>
+                    <option value="outline">大纲草稿</option>
+                    <option value="character">角色草稿</option>
+                    <option value="relation">关系草稿</option>
+                    <option value="chapter">章节草稿</option>
+                    <option value="scene">场景草稿</option>
+                    <option value="note">笔记草稿</option>
+                  </select>
+                </label>
+                <label>
+                  来源对象 ID
+                  <input id="discussion-target-object-id" type="text" placeholder="可选，例如：outline-main / character-lin">
+                </label>
+                <label>
+                  关联对象 ID
+                  <input id="discussion-linked-object-ids" type="text" placeholder="用 / 分隔，例如：chapter-1 / relation-a">
+                </label>
+              </div>
+
+              <div class="info-strip">
+                <div class="info-block">
+                  <span class="info-title">工作方式</span>
+                  <span class="info-text">会参考你的作者画像协助讨论，但不会更新画像。</span>
+                </div>
+                <div class="info-block">
+                  <span class="info-title">归档去向</span>
+                  <span class="info-text" id="discussion-target-hint">当前未绑定作品，将归档到 inbox。</span>
+                </div>
+              </div>
+
+              <div id="discussion-messages" class="messages"></div>
+
+              <form id="discussion-form" class="composer">
+                <textarea id="discussion-composer" rows="4" placeholder="把你现在想聊的设定、开局、人物关系、主线方案或创意雏形写在这里。"></textarea>
+                <div class="composer-foot">
+                  <p id="discussion-status">尚未开始作品讨论</p>
+                  <button type="submit">发送讨论</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="panel feature-panel">
+              <div class="panel-heading">
+                <div>
+                  <p class="section-tag">Writing Workbench</p>
+                  <h2>写作协作</h2>
+                </div>
+                <button id="close-session" class="ghost" type="button">结束并归档</button>
+              </div>
+
+              <div class="toolbar-inline literary-tools">
+                <button id="tool-foreshadowing" class="ghost" type="button" title="检查伏笔铺设与回收情况">伏笔检查</button>
+                <button id="tool-pacing" class="ghost" type="button" title="分析章节叙事节奏">节奏分析</button>
+                <label class="toggle-card agent-toggle">
+                  <input type="checkbox" id="agent-mode">
+                  <span>Agent 模式</span>
+                </label>
+              </div>
+              <div id="literary-tool-results" class="stack tool-results hidden"></div>
+              <div id="agent-result" class="stack agent-result hidden"></div>
+
+              <div class="compact-grid triple">
+                <label>
+                  当前作品
+                  <select id="project-select">
+                    <option value="">不绑定作品</option>
+                  </select>
+                </label>
+                <label>
+                  任务类型
+                  <select id="task-type">
+                    <option value="discuss">讨论</option>
+                    <option value="analyze_fragment">分析片段</option>
+                    <option value="rewrite_fragment">改写片段</option>
+                    <option value="generate_scene">生成场景</option>
+                    <option value="brainstorm">头脑风暴</option>
+                  </select>
+                </label>
+                <label class="toggle-card">
+                  <span>归档时附带改写摘要</span>
+                  <input type="checkbox" id="allow-rewrite">
+                </label>
+              </div>
+
+              <div class="compact-grid triple">
+                <label>
+                  沉淀对象
+                  <select id="target-object-type">
+                    <option value="">仅聊天归档</option>
+                    <option value="character">角色草稿</option>
+                    <option value="relation">关系草稿</option>
+                    <option value="chapter">章节草稿</option>
+                    <option value="scene">场景草稿</option>
+                    <option value="note">笔记草稿</option>
+                  </select>
+                </label>
+                <label>
+                  关联对象 ID
+                  <input id="linked-object-ids" type="text" placeholder="用 / 分隔，例如：character-a / relation-b">
+                </label>
+                <label>
+                  目标对象 ID
+                  <input id="target-object-id" type="text" placeholder="可选，用于续写已有对象">
+                </label>
+              </div>
+
+              <div class="compact-grid triple">
+                <label>
+                  输入类型
+                  <select id="input-type">
+                    <option value="literature_chat">文学讨论</option>
+                    <option value="text_fragment">文本片段</option>
+                    <option value="writing_block">写作卡点</option>
+                  </select>
+                </label>
+                <label>
+                  模式
+                  <select id="mode">
+                    <option value="reader">Reader</option>
+                    <option value="editor">Editor-ready</option>
+                  </select>
+                </label>
+                <label>
+                  目标
+                  <input id="goal" type="text" placeholder="例如：写一段不说破的重逢">
+                </label>
+              </div>
+
+              <label class="full-field">
+                约束
+                <input id="constraints" type="text" placeholder="用 / 分隔，例如：更克制 / 更有张力 / 不要解释太满">
+              </label>
+
+              <fieldset class="source-group">
+                <legend>调用作品内容</legend>
+                <label><input type="checkbox" data-context-source="project_summary"> 项目摘要</label>
+                <label><input type="checkbox" data-context-source="outline"> 大纲</label>
+                <label><input type="checkbox" data-context-source="characters"> 角色</label>
+                <label><input type="checkbox" data-context-source="relations"> 关系</label>
+                <label><input type="checkbox" data-context-source="chapters"> 章节</label>
+                <label><input type="checkbox" data-context-source="scenes"> 场景</label>
+                <label><input type="checkbox" data-context-source="selected_objects"> 指定对象</label>
+                <label><input type="checkbox" data-context-source="draft_editor"> 当前草稿</label>
+              </fieldset>
+
+              <div class="compact-grid">
+                <label>
+                  指定对象 ID
+                  <input id="context-object-ids" type="text" placeholder="仅在勾选“指定对象”时使用，用 / 分隔">
+                </label>
+                <div class="context-summary-card">
+                  <span class="info-title">当前已选来源</span>
+                  <p id="context-source-summary" class="context-summary-text">默认会在绑定作品时调用项目摘要和大纲。</p>
+                </div>
+              </div>
+
+              <div id="messages" class="messages"></div>
+
+              <form id="chat-form" class="composer">
+                <textarea id="composer" rows="4" placeholder="把你要分析的片段、要讨论的卡点、要改写的文本，或要生成的场景要求写在这里。"></textarea>
+                <div class="composer-foot">
+                  <p id="session-status">尚未开始会话</p>
+                  <button type="submit">发送任务</button>
+                </div>
+              </form>
+            </section>
+          </div>
+
+          <section class="insight-grid">
+            <article class="panel insight-card">
+              <div class="panel-heading">
+                <div>
+                  <p class="section-tag">Author Profile</p>
+                  <h2>作者画像</h2>
+                </div>
+              </div>
+              <div id="profile" class="stack"></div>
+              <div id="review-actions" class="stack review-zone">
+                <p>待确认理解会显示在这里，你可以确认、修正或删除。</p>
+              </div>
+              <div id="pending-profiles" class="stack review-zone">
+                <p>待审阅的候选画像会显示在这里，接受后才会写入主画像。</p>
+              </div>
+            </article>
+
+            <article class="panel insight-card">
+              <div class="panel-heading">
+                <div>
+                  <p class="section-tag">Project Context</p>
+                  <h2>作品上下文</h2>
+                </div>
+              </div>
+              <div id="project-summary" class="stack">
+                <p>选择作品后，这里会显示作品摘要、当前阶段和最近关注。</p>
+              </div>
+              <form id="project-form" class="stack form-stack">
+                <input id="project-title" type="text" placeholder="新作品标题">
+                <textarea id="project-concept" rows="3" placeholder="作品简介 / 核心概念"></textarea>
+                <input id="project-style-goal" type="text" placeholder="风格目标，例如：克制、关系张力、慢热">
+                <button type="submit">创建作品</button>
+              </form>
+            </article>
+
+            <article class="panel insight-card">
+              <div class="panel-heading">
+                <div>
+                  <p class="section-tag">Object Network</p>
+                  <h2>Obsidian 对象</h2>
+                </div>
+              </div>
+              <div id="object-summary" class="stack">
+                <p>选择作品后，这里会显示角色、关系、章节、场景等对象摘要。</p>
+              </div>
+              <form id="object-form" class="stack form-stack">
+                <select id="object-type">
+                  <option value="character">角色</option>
+                  <option value="relation">关系</option>
+                  <option value="chapter">章节</option>
+                  <option value="scene">场景</option>
+                  <option value="note">笔记</option>
+                  <option value="review">分析</option>
+                </select>
+                <input id="object-title" type="text" placeholder="对象标题">
+                <textarea id="object-summary-input" rows="3" placeholder="对象摘要 / AI 提示"></textarea>
+                <input id="object-linked-ids" type="text" placeholder="关联对象 ID，用 / 分隔">
+                <div id="object-template-fields" class="stack soft-stack">
+                  <p>这里会根据对象类型显示更细的模板字段。</p>
+                </div>
+                <button type="submit">创建对象</button>
+              </form>
+            </article>
+
+            <article class="panel insight-card">
+              <div class="panel-heading">
+                <div>
+                  <p class="section-tag">Archive Preview</p>
+                  <h2>归档预览</h2>
+                </div>
+              </div>
+              <div id="archive" class="stack">
+                <p>会话归档后，这里会显示即将写入 Obsidian vault 的结构化内容。</p>
+              </div>
+              <div id="discussion-archive" class="stack archive-secondary">
+                <p>作品讨论归档后，这里会显示写入作品 notes 或 inbox 的结果。</p>
+              </div>
+            </article>
+          </section>
+        </section>
+      </section>
+    </main>
+
+    <div id="import-modal" class="modal hidden">
+      <div class="modal-content panel">
+        <div class="panel-heading">
+          <div>
+            <p class="section-tag">Vault Import</p>
+            <h2>从 Obsidian 导入文件</h2>
+          </div>
+          <button id="import-modal-close" class="ghost" type="button">关闭</button>
+        </div>
+        <div id="import-file-list" class="stack">
+          <p>正在扫描 vault 文件…</p>
+        </div>
+      </div>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

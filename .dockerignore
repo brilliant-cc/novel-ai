@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.example
+data
+vault
+__pycache__
+.pytest_cache
+*.egg-info
+.claude
+.tmp
+midscene_run
+tests

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "literary-reader-ai"
+version = "0.2.0"
+description = "A local MVP for a reader-shaped literary AI with memory, reader mode, and editor mode."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "陈文杰" }]
+dependencies = []
+
+[project.scripts]
+analyze-text = "literary_ai.cli:analyze_text_main"
+rewrite-text = "literary_ai.cli:rewrite_text_main"
+reflect-chat = "literary_ai.cli:reflect_chat_main"
+refresh-profile = "literary_ai.cli:refresh_profile_main"
+serve-literary-ai = "literary_ai.cli:serve_web_main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
