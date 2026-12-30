@@ -2,10 +2,12 @@
 .env
 .env.*
 !.env.example
+!.env.server.example
 
 # 运行时数据与真实 Vault（示例在 examples/demo-vault，可入库）
 /data/
 /vault/
+/backups/
 sessions.json
 *.log
 

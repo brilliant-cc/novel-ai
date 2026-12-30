@@ -6,7 +6,9 @@ import re
 from datetime import date
 from pathlib import Path
 
+from .storage import WorkspaceError, atomic_write, identifier, revision, within, write_lock
 from .models import (
+    utc_now_iso,
     DraftChapter,
     LiteraryProfile,
     MemoryReviewRecord,
@@ -275,7 +277,7 @@ class MemoryRepository:
         return [self._load_project_from_file(file_path) for file_path in sorted(self.projects_dir.glob("*/project.md"))]
 
     def get_project(self, project_id: str) -> WritingProject:
-        file_path = self.projects_dir / project_id / "project.md"
+        file_path = within(self.projects_dir, identifier(project_id), "project.md")
         if not file_path.exists():
             raise KeyError(f"Project not found: {project_id}")
         return self._load_project_from_file(file_path)
@@ -303,6 +305,8 @@ class MemoryRepository:
             updated_at=date.today().isoformat(),
         )
         self.save_project(project)
+        for folder in ("volumes", "arcs", "chapters", "scenes"):
+            (self.projects_dir / project_id / "plans" / folder).mkdir(parents=True, exist_ok=True)
         return project
 
     def save_project(self, project: WritingProject) -> None:
@@ -351,43 +355,76 @@ class MemoryRepository:
         return project
 
     def list_draft_chapters(self, project_id: str) -> list[DraftChapter]:
-        project_dir = self.drafts_dir / project_id
+        project_dir = within(self.drafts_dir, identifier(project_id))
         if not project_dir.exists():
             return []
         chapters: list[DraftChapter] = []
         for file_path in sorted(project_dir.glob("chapter-*.md")):
             chapters.append(self._parse_draft_chapter(file_path, project_id))
-        return chapters
+        return sorted(chapters, key=lambda item: item.chapter_number)
+
+    def recent_chapter_number(self, project_id: str, drafts: list[DraftChapter] | None = None) -> int | None:
+        if drafts is None:
+            drafts = self.list_draft_chapters(project_id)
+        recent = max(drafts, key=lambda d: (d.updated_at, d.chapter_number), default=None)
+        return recent.chapter_number if recent else None
+
+    def prepare_first_draft(self, project_id: str, content: str) -> str:
+        """Render without writing a placeholder, changing project.md or requiring an outline note."""
+        self.get_project(project_id)
+        if self.list_draft_chapters(project_id):
+            raise WorkspaceError("draft_changed", "作品已有章节，请刷新并核对写入位置后再确认。", 409)
+        chapter = DraftChapter(project_id=project_id, chapter_number=1, title="第一章",
+                               content=content, word_count=self._count_words(content))
+        return self._render_draft_chapter(chapter)
 
     def get_draft_chapter(self, project_id: str, chapter_number: int) -> DraftChapter:
-        file_path = self.drafts_dir / project_id / f"chapter-{chapter_number}.md"
+        file_path = self.draft_path(project_id, chapter_number)
         if not file_path.exists():
             raise KeyError(f"Draft chapter not found: {project_id}/chapter-{chapter_number}")
         return self._parse_draft_chapter(file_path, project_id, include_content=True)
 
-    def save_draft_chapter(self, project_id: str, chapter_number: int, title: str, content: str) -> DraftChapter:
-        project_dir = self.drafts_dir / project_id
-        project_dir.mkdir(parents=True, exist_ok=True)
-        file_path = project_dir / f"chapter-{chapter_number}.md"
-        if not file_path.exists():
-            raise KeyError(f"Draft chapter not found: {project_id}/chapter-{chapter_number}")
-        existing = self._parse_draft_chapter(file_path, project_id, include_content=True)
-        word_count = self._count_words(content)
-        chapter = DraftChapter(
-            project_id=project_id,
-            chapter_number=chapter_number,
-            title=title.strip() or existing.title,
-            content=content,
-            word_count=word_count,
-            status=existing.status,
-            chapter_note_id=existing.chapter_note_id,
-            created_at=existing.created_at,
-            updated_at=date.today().isoformat(),
-        )
-        file_path.write_text(self._render_draft_chapter(chapter), encoding="utf-8")
-        if chapter.chapter_note_id:
-            self._sync_draft_object_note(chapter)
-        return chapter
+    def draft_path(self, project_id: str, number: int) -> Path:
+        return within(self.drafts_dir, identifier(project_id), f"chapter-{number}.md")
+
+    def draft_snapshot(self, project_id: str, number: int) -> dict:
+        path = self.draft_path(project_id, number)
+        if not path.is_file():
+            raise KeyError("chapter_not_found")
+        raw = path.read_bytes()
+        chapter = self._parse_draft_chapter(path, project_id, True, raw.decode("utf-8").replace("\r\n", "\n"))
+        return {**chapter.to_dict(), "revision": revision(raw)}
+
+    def prepare_draft(self, project_id: str, number: int, title: str, content: str, expected: str | None) -> str:
+        path = self.draft_path(project_id, number)
+        if not path.is_file():
+            raise KeyError("chapter_not_found")
+        data = path.read_bytes()
+        if expected and revision(data) != expected:
+            raise WorkspaceError("draft_changed", "草稿已在其他窗口或 Obsidian 中修改，请先保留本地内容并重新加载。", 409)
+        raw = data.decode("utf-8").replace("\r\n", "\n")
+        header = FRONTMATTER_RE.match(raw)
+        if not header:
+            raise WorkspaceError("unknown_draft", "无法安全更新此格式的草稿，请先导入为新章节。", 409)
+        body = raw[header.end():].lstrip("\n")
+        if not body.startswith("# ") or "\n" in title or "\r" in title:
+            raise WorkspaceError("invalid_title", "请检查草稿的一级标题，标题必须为单行。")
+        title = title.strip() or body.splitlines()[0][2:]
+        # Preserve custom Obsidian properties instead of regenerating the entire header.
+        fields = {"title": title, "word_count": self._count_words(content), "updated_at": utc_now_iso()}
+        lines = []
+        for line in header[1].splitlines():
+            key = line.partition(":")[0]
+            lines.append(f"{key}: {fields.pop(key)}" if key in fields else line)
+        lines.extend(f"{key}: {value}" for key, value in fields.items())
+        return "---\n" + "\n".join(lines) + f"\n---\n\n# {title}\n\n{content}\n"
+
+    def save_draft_chapter(self, project_id: str, chapter_number: int, title: str, content: str,
+                           expected: str | None = None) -> DraftChapter:
+        with write_lock:
+            text = self.prepare_draft(project_id, chapter_number, title, content, expected)
+            atomic_write(self.draft_path(project_id, chapter_number), text)
+            return self.get_draft_chapter(project_id, chapter_number)
 
     def create_draft_chapter(self, project_id: str, title: str) -> DraftChapter:
         project_dir = self.drafts_dir / project_id
@@ -405,8 +442,6 @@ class MemoryRepository:
             content="",
             word_count=0,
             status="drafting",
-            created_at=date.today().isoformat(),
-            updated_at=date.today().isoformat(),
         )
         note = self.create_object_note(
             project_id=project_id,
@@ -417,11 +452,11 @@ class MemoryRepository:
         )
         chapter.chapter_note_id = note.object_id
         file_path = project_dir / f"chapter-{next_number}.md"
-        file_path.write_text(self._render_draft_chapter(chapter), encoding="utf-8")
+        atomic_write(file_path, self._render_draft_chapter(chapter), create=True)
         return chapter
 
     def delete_draft_chapter(self, project_id: str, chapter_number: int) -> None:
-        file_path = self.drafts_dir / project_id / f"chapter-{chapter_number}.md"
+        file_path = self.draft_path(project_id, chapter_number)
         if not file_path.exists():
             raise KeyError(f"Draft chapter not found: {project_id}/chapter-{chapter_number}")
         file_path.unlink()
@@ -430,7 +465,8 @@ class MemoryRepository:
         source = Path(source_path)
         if not source.is_absolute():
             source = (self.vault_dir / source_path).resolve()
-        if not str(source).startswith(str(self.vault_dir.resolve())):
+        source = source.resolve()
+        if not source.is_relative_to(self.vault_dir.resolve()) or source.suffix.lower() != ".md":
             raise KeyError("Source path must be inside the vault directory.")
         if not source.exists() or not source.is_file():
             raise KeyError(f"Source file not found: {source_path}")
@@ -458,8 +494,6 @@ class MemoryRepository:
             content=content,
             word_count=self._count_words(content),
             status="drafting",
-            created_at=date.today().isoformat(),
-            updated_at=date.today().isoformat(),
         )
         note = self.create_object_note(
             project_id=project_id,
@@ -470,7 +504,7 @@ class MemoryRepository:
         )
         chapter.chapter_note_id = note.object_id
         file_path = project_dir / f"chapter-{next_number}.md"
-        file_path.write_text(self._render_draft_chapter(chapter), encoding="utf-8")
+        atomic_write(file_path, self._render_draft_chapter(chapter), create=True)
         return chapter
 
     def scan_vault_markdown_files(self) -> list[dict[str, str]]:
@@ -514,8 +548,9 @@ class MemoryRepository:
             lines.append("")
         return "\n".join(lines)
 
-    def _parse_draft_chapter(self, file_path: Path, project_id: str, include_content: bool = False) -> DraftChapter:
-        raw = self._read(file_path)
+    def _parse_draft_chapter(self, file_path: Path, project_id: str, include_content: bool = False,
+                             raw: str | None = None) -> DraftChapter:
+        raw = self._read(file_path) if raw is None else raw
         metadata, body = self._split_frontmatter(raw)
         title_from_body = next(
             (line[2:].strip() for line in body.splitlines() if line.startswith("# ")),
@@ -732,7 +767,7 @@ class MemoryRepository:
 
     def save_object_note(self, note: ObjectNote, sync_related: bool = True) -> None:
         path = self._object_dir(note.project_id, note.object_type) / f"{note.object_id}.md"
-        path.write_text(self._render_object_note(note), encoding="utf-8")
+        atomic_write(path, self._render_object_note(note))
         if note.object_type == "output":
             json_path = self._object_dir(note.project_id, note.object_type) / f"{note.object_id}.json"
             json_path.write_text(json.dumps(note.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1204,9 +1239,7 @@ class MemoryRepository:
     def _object_dir(self, project_id: str, object_type: str) -> Path:
         if object_type not in OBJECT_DIRECTORIES:
             raise KeyError(f"Unsupported object type: {object_type}")
-        path = self.projects_dir / project_id / OBJECT_DIRECTORIES[object_type]
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+        return within(self.projects_dir, identifier(project_id), OBJECT_DIRECTORIES[object_type])
 
     def _unique_object_id(self, project_id: str, object_type: str, title: str) -> str:
         base = self._slugify(title) if title.strip() else object_type

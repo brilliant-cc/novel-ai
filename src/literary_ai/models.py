@@ -551,3 +551,41 @@ class WorkflowResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+@dataclass
+class PlanNode:
+    plan_id: str
+    project_id: str
+    kind: str
+    title: str
+    parent_id: str | None = None
+    summary: str = ""
+    status: str = "planned"
+    order: int = 0
+    linked_object_ids: list[str] = field(default_factory=list)
+    chapter_number: int | None = None
+    source: str = ""
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class GenerationCandidate:
+    candidate_id: str
+    project_id: str
+    operation: str
+    content: str
+    source_context: dict[str, Any]
+    chapter_plan_id: str | None = None
+    scene_plan_id: str | None = None
+    chapter_number: int | None = None
+    status: str = "pending"
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+    application: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

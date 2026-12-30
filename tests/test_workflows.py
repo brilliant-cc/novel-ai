@@ -466,15 +466,11 @@ class WorkflowTests(unittest.TestCase):
     def test_frontend_chinese_copy_is_readable(self) -> None:
         html = (self.config.static_dir / "index.html").read_text(encoding="utf-8")
         js = (self.config.static_dir / "app.js").read_text(encoding="utf-8")
-        self.assertIn("单人 Obsidian", html)
-        self.assertIn("单人写作工作台", html)
-        self.assertIn("作品讨论", html)
-        self.assertIn("不会更新画像", html)
-        self.assertIn("单人本地使用", js)
-        self.assertIn("当前作品", html)
-        self.assertIn("Obsidian 对象", html)
-        self.assertIn("当前未绑定作品，将归档到 inbox", js)
-        self.assertIn("待确认理解会显示在这里", html)
+        for phrase in ("小说创作工作台", "快速创作", "正文", "作品资料", "结构规划（可选）", "资料与归档", "Obsidian Vault", "简单三步"):
+            self.assertIn(phrase, html)
+        for phrase in ("/api/workspace/", "/api/candidates/", "draft_editor", "Agent 需要远程模型", "targetDraft.revision", "正文有未保存修改"):
+            self.assertIn(phrase, js)
+
 
 
 class OpenAICompatibleProviderTests(unittest.TestCase):
@@ -755,6 +751,25 @@ class ServerLocalModeTests(unittest.TestCase):
             payload = json.loads(resp.read().decode("utf-8"))
         self.assertIn("profile", payload)
         self.assertIn("preferences", payload["profile"])
+
+    def test_agent_mode_without_remote_provider_returns_clear_client_error(self) -> None:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/chat/message",
+            data=json.dumps({"content": "测试 Agent", "mode": "agent"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(request, timeout=10)
+
+        error = raised.exception
+        try:
+            self.assertEqual(error.code, 400)
+            payload = json.loads(error.read().decode("utf-8"))
+        finally:
+            error.close()
+        self.assertEqual(payload["error"], "agent_unavailable")
+        self.assertIn("agent 模式需要远程模型", payload["message"])
 
     def test_auth_status_reports_single_user_local_mode(self) -> None:
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/auth/status", timeout=10) as resp:

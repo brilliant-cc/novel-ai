@@ -11,6 +11,9 @@ from .provider import ProviderRuntime, create_provider
 from .session_store import SessionStore
 from .service import SessionService
 from .vault import VaultAdapter
+from .candidates import CandidateService
+from .planning import PlanningService
+from .workspace import WorkspaceService
 
 
 class LiteraryAIApp:
@@ -23,7 +26,10 @@ class LiteraryAIApp:
         self.vault = VaultAdapter(self.memory)
         self.session_store = SessionStore(config.session_file)
         self.sessions = SessionService(self.memory, self.provider, self.vault, self.session_store)
-        self.auth = AuthManager(AuthConfig(password=config.app_password, secret=config.auth_secret))
+        self.planning = PlanningService(self.memory)
+        self.candidates = CandidateService(config, self.planning, self.provider)
+        self.workspace = WorkspaceService(self)
+        self.auth = AuthManager(AuthConfig(password=config.app_password, secret=config.auth_secret, cookie_secure=config.cookie_secure))
 
     def analyze_text(self, content: str, input_type: str = "text_fragment", intent_hint: str | None = None) -> WorkflowResult:
         profile = self.memory.load_profile()

@@ -1,0 +1,53 @@
+services:
+  literary-ai:
+    # Fixed container identity prevents Compose from scaling multiple writers for one Vault.
+    container_name: literary-ai-server
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env.server
+    environment:
+      LITERARY_AI_DEPLOYMENT_MODE: server
+      LITERARY_AI_HOST: 0.0.0.0
+      LITERARY_AI_PORT: 8765
+      LITERARY_AI_VAULT_DIR: /mnt/literary-ai/vault
+      LITERARY_AI_DATA_DIR: /mnt/literary-ai/data
+      LITERARY_AI_SESSION_FILE: /mnt/literary-ai/data/sessions.json
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./vault:/mnt/literary-ai/vault
+      - ./data:/mnt/literary-ai/data
+    restart: unless-stopped
+    init: true
+    deploy:
+      replicas: 1
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    depends_on:
+      literary-ai:
+        condition: service_healthy
+    env_file:
+      - .env.server
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

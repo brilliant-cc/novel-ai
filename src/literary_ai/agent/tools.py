@@ -184,7 +184,7 @@ class AnalyzePacingTool:
 
 class ProposeObjectDraftTool:
     name = "propose_object_draft"
-    description = "生成一个对象草稿（角色/关系/场景/笔记等），写入对应目录。不会覆盖已有对象。"
+    description = "生成一个对象草稿（角色/关系/场景/笔记等），仅提议，请在回复中展示供作者审阅；不会写入文件。"
     json_schema = {
         "type": "object",
         "properties": {
@@ -198,19 +198,8 @@ class ProposeObjectDraftTool:
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         if not ctx.project_id:
             return {"error": "未绑定作品"}
-        note = ctx.memory.create_object_note(
-            project_id=ctx.project_id,
-            object_type=args["object_type"],
-            title=args["title"],
-            summary=args["summary"],
-            tags=[args["object_type"], "agent_draft"],
-        )
-        return {
-            "object_id": note.object_id,
-            "object_type": note.object_type,
-            "title": note.title,
-            "created": True,
-        }
+        return {"created": False, "pending_review": True, "object_type": args["object_type"],
+                "title": args["title"], "summary": args["summary"]}
 
 
 class ToolRegistry:

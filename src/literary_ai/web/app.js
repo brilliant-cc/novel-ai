@@ -1,1464 +1,451 @@
-const OBJECT_TEMPLATES = {
-  character: ["身份定位", "核心矛盾", "关系网络", "外显特征", "禁忌与边界", "写法注意"],
-  relation: ["关系双方", "当前状态", "张力来源", "不可说破点", "关键场景", "推进方向"],
-  chapter: ["章节目标", "情绪走向", "推进内容", "涉及角色", "关联场景", "结尾落点"],
-  scene: ["场景目标", "冲突点", "参与角色", "情绪温度", "关联章节", "关联关系"],
-  note: ["观察", "待补充", "后续问题"],
-  review: ["本轮判断", "有效之处", "风险提醒", "后续建议"],
-};
-
-const COPY = {
-  emptyProfile: "作者画像会在你持续使用后逐步变得更稳定，这里只展示去重后的核心理解。",
-  noPendingReviews: "当前没有待确认理解。",
-  noProjectSummary: "选择作品后，这里会显示作品摘要、当前阶段和最近关注。",
-  noObjectSummary: "选择作品后，这里会显示角色、关系、章节、场景等对象摘要。",
-  noArchivePreview: "会话归档后，这里会显示即将写入 Obsidian vault 的结构化内容。",
-  noDiscussionArchivePreview: "作品讨论归档后，这里会显示写入作品 notes 或 inbox 的结果。",
-  noDraftProject: "选择作品后，这里会显示章节列表。",
-  noDrafts: "暂无章节，点击“新建章节”开始。",
-  noVaultFiles: "vault 中没有可导入的 Markdown 文件。",
-  scanningVault: "正在扫描 vault 文件…",
-  processing: "处理中…",
-  discussionProcessing: "讨论进行中…",
-  archiving: "正在归档…",
-  discussionArchiving: "正在归档讨论…",
-  archived: "会话已归档。",
-  discussionArchived: "讨论已归档。",
-  sessionIdle: "尚未开始会话",
-  discussionIdle: "尚未开始作品讨论",
-  unsaved: "未保存",
-  saved: "已保存",
-  saving: "保存中…",
-  importedPrefix: "已导入：",
-  localSingleUser: "单人本地使用",
-  selectedProjectHint: "当前已绑定作品，将归档到该作品的 notes。",
-  inboxHint: "当前未绑定作品，将归档到 inbox。",
-  draftSelectionPrompt: "请帮我分析这段选中文本：",
-  draftWholePrompt: "请帮我分析当前章节的整体状态。",
-};
-
-const state = {
-  sessionId: null,
-  discussionSessionId: null,
-  lastUserText: "",
-  projects: [],
-  selectedProjectId: "",
-  projectObjects: [],
-  profileBundle: null,
-  draftContext: null,
-};
-
-const draftState = {
-  projectId: "",
-  chapters: [],
-  activeChapter: null,
-  lastSavedContent: "",
-  debounceTimer: null,
-};
-
-const nodes = {
-  form: document.getElementById("chat-form"),
-  composer: document.getElementById("composer"),
-  messages: document.getElementById("messages"),
-  inputType: document.getElementById("input-type"),
-  mode: document.getElementById("mode"),
-  taskType: document.getElementById("task-type"),
-  allowRewrite: document.getElementById("allow-rewrite"),
-  goal: document.getElementById("goal"),
-  constraints: document.getElementById("constraints"),
-  projectSelect: document.getElementById("project-select"),
-  targetObjectType: document.getElementById("target-object-type"),
-  targetObjectId: document.getElementById("target-object-id"),
-  linkedObjectIds: document.getElementById("linked-object-ids"),
-  profile: document.getElementById("profile"),
-  reviewActions: document.getElementById("review-actions"),
-  pendingProfiles: document.getElementById("pending-profiles"),
-  projectSummary: document.getElementById("project-summary"),
-  objectSummary: document.getElementById("object-summary"),
-  archive: document.getElementById("archive"),
-  closeSession: document.getElementById("close-session"),
-  sessionStatus: document.getElementById("session-status"),
-  discussionForm: document.getElementById("discussion-form"),
-  discussionComposer: document.getElementById("discussion-composer"),
-  discussionMessages: document.getElementById("discussion-messages"),
-  discussionProjectSelect: document.getElementById("discussion-project-select"),
-  discussionGoal: document.getElementById("discussion-goal"),
-  discussionConstraints: document.getElementById("discussion-constraints"),
-  discussionTargetType: document.getElementById("discussion-target-type"),
-  discussionTargetObjectId: document.getElementById("discussion-target-object-id"),
-  discussionLinkedObjectIds: document.getElementById("discussion-linked-object-ids"),
-  discussionStatus: document.getElementById("discussion-status"),
-  discussionCloseSession: document.getElementById("discussion-close-session"),
-  discussionArchive: document.getElementById("discussion-archive"),
-  discussionTargetHint: document.getElementById("discussion-target-hint"),
-  projectForm: document.getElementById("project-form"),
-  projectTitle: document.getElementById("project-title"),
-  projectConcept: document.getElementById("project-concept"),
-  projectStyleGoal: document.getElementById("project-style-goal"),
-  objectForm: document.getElementById("object-form"),
-  objectType: document.getElementById("object-type"),
-  objectTitle: document.getElementById("object-title"),
-  objectSummaryInput: document.getElementById("object-summary-input"),
-  objectLinkedIds: document.getElementById("object-linked-ids"),
-  objectTemplateFields: document.getElementById("object-template-fields"),
-  contextObjectIds: document.getElementById("context-object-ids"),
-  contextSourceSummary: document.getElementById("context-source-summary"),
-  draftProjectSelect: document.getElementById("draft-project-select"),
-  chapterList: document.getElementById("chapter-list"),
-  draftEditor: document.getElementById("draft-editor"),
-  chapterTitle: document.getElementById("chapter-title"),
-  wordCount: document.getElementById("word-count"),
-  saveStatus: document.getElementById("save-status"),
-  newChapterBtn: document.getElementById("new-chapter-btn"),
-  reloadDraftsBtn: document.getElementById("reload-drafts-btn"),
-  importFileBtn: document.getElementById("import-file-btn"),
-  importModal: document.getElementById("import-modal"),
-  importModalClose: document.getElementById("import-modal-close"),
-  importFileList: document.getElementById("import-file-list"),
-  sendSelectionBtn: document.getElementById("send-selection-btn"),
-};
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
+const ICONS = { book: "▣", library: "▤", plus: "＋", grid: "⌂", settings: "⚙", tree: "⌘", pen: "✎", spark: "✦", archive: "▣", folder: "▰", refresh: "↻", panel: "‹", chat: "☏", sun: "☼" };
+const KIND = { volume: "卷", arc: "篇章", chapter: "章节", scene: "场景" };
+const LABEL = { generate: "正文创作", rewrite: "改写片段", analyze: "分析片段", brainstorm: "头脑风暴", project_discussion: "作品讨论", discuss: "作者画像对话", agent: "Agent" };
+const SOURCES = [["project_summary", "作品设定"], ["outline", "大纲"], ["characters", "角色"], ["relations", "关系"], ["chapter", "当前章节"], ["scene", "当前场景"], ["profile", "作者画像"], ["draft_editor", "当前草稿"]];
+const savedView = localStorage.getItem("literary-ai-workspace-view") || "ai";
+const state = { csrfToken: null, projects: [], projectId: localStorage.getItem("literary-ai-project") || "", view: ["ai", "write", "settings"].includes(savedView) ? savedView : "ai", archiveView: localStorage.getItem("literary-ai-archive-view") || "sessions", data: null, plans: [], drafts: [], chapter: null, revision: null, selectedPlan: localStorage.getItem("literary-ai-plan") || null, candidates: [], candidateId: null, candidate: null, source: new Set(["project_summary", "outline", "characters", "relations", "chapter", "scene", "profile", "draft_editor"]), contextObjectIds: new Set(), objects: [], objectType: "character", sessionId: null, session: null, migrationPreview: null };
+const $ = (id) => document.getElementById(id);
+const $$ = (query) => [...document.querySelectorAll(query)];
+function esc(value) { return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;"); }
+function text(id, value) { if ($(id)) $(id).textContent = value ?? ""; }
+function html(id, value) { if ($(id)) $(id).innerHTML = value ?? ""; }
+function toast(message) { const node = $("toast"); text("toast", message); node.classList.remove("hidden"); clearTimeout(toast.timer); toast.timer = setTimeout(() => node.classList.add("hidden"), 2800); }
+async function request(url, options = {}) { const method = (options.method || "GET").toUpperCase(); const headers = { "Content-Type": "application/json", ...(options.headers || {}) }; if (["POST", "PUT", "DELETE"].includes(method) && state.csrfToken && !headers["X-CSRF-Token"]) headers["X-CSRF-Token"] = state.csrfToken; const response = await fetch(url, { credentials: "same-origin", ...options, headers }); const payload = await response.json().catch(() => ({})); if (payload.csrf_token) state.csrfToken = payload.csrf_token; if (response.status === 401) { state.csrfToken = null; showLoginGate(); throw Error(payload.message || "请先登录"); } if (!response.ok) throw Object.assign(Error(payload.message || payload.error || "请求失败"), { code: payload.error }); return payload; }
+function hideLoginGate() { $("login-gate")?.classList.add("hidden"); $("app-panel")?.classList.remove("hidden"); }
+function showLoginGate() { state.csrfToken = null; $("login-gate")?.classList.remove("hidden"); $("app-panel")?.classList.add("hidden"); const form = $("login-form"); if (!form) return; form.onsubmit = async (event) => { event.preventDefault(); const button = $("login-submit"); button.disabled = true; try { await request("/auth/login", { method: "POST", body: JSON.stringify({ password: $("login-password").value }) }); hideLoginGate(); await boot(true); } catch (error) { text("login-error", error.message); } finally { button.disabled = false; } }; }
+async function ensureAuthenticated() { const status = await request("/auth/status"); if (status.password_configured && !status.authenticated) { showLoginGate(); return false; } hideLoginGate(); return true; }
+function iconize() { $$('[data-icon]').forEach((node) => { if (!node.textContent.trim()) node.textContent = ICONS[node.dataset.icon] || "·"; }); }
+function selectedProject() { return state.projects.find((project) => project.project_id === state.projectId); }
+const narrow = matchMedia("(max-width: 1200px)");
+const chapterKey = () => `literary-ai-chapter-${state.projectId}`;
+function setView(view) {
+  state.view = view;
+  localStorage.setItem("literary-ai-workspace-view", view);
+  $$('[role="tabpanel"]').forEach(panel => panel.classList.toggle("hidden", panel.id !== view));
+  $$('[role="tab"]').forEach(tab => tab.setAttribute("aria-selected", String(tab.getAttribute("aria-controls") === view)));
+  $("advanced-menu").open = ["home", "plan", "archive"].includes(view);
+  text("heading", { home: "创作总览", settings: "作品资料", plan: "结构规划", write: "正文", ai: "快速创作", archive: "资料与归档" }[view]);
+  if (!state.projectId) return;
+  if (view === "home") renderHome();
+  if (view === "settings") renderSettings();
+  if (view === "plan") renderPlans();
+  if (view === "write") renderWrite();
+  if (view === "ai") {
+    renderAI();
+    if (state.sessionId && !state.session) loadSession(state.sessionId).catch(error => toast(error.message));
+  }
+  if (view === "archive") void showArchiveTab(state.archiveView);
 }
-
-function normalizeSummaryItem(value) {
-  return String(value ?? "")
-    .replace(/\s+/g, "")
-    .replace(/[：:；;，,。.！!？?“”"'（）()\[\]【】]/g, "")
-    .toLowerCase();
+function chooseProject(id) {
+  state.projectId = id;
+  state.chapter = state.revision = state.session = state.selectedPlan = state.migrationPreview = null;
+  state.contextObjectIds.clear();
+  $("ai-form").reset();
+  text("model-result", "");
+  text("task-error", "");
+  $("context-options").open = false;
+  html("inbox", "");
+  html("candidate", "");
+  html("conversation", "");
+  clearCandidate();
+  state.view = "ai";
+  fillProjects();
 }
-
-function dedupeItems(items) {
-  const seen = new Set();
-  return (items || []).filter((item) => {
-    const normalized = normalizeSummaryItem(item);
-    if (!normalized || seen.has(normalized)) return false;
-    seen.add(normalized);
-    return true;
+function fillProjects() {
+  if (!selectedProject()) state.projectId = state.projects[0]?.project_id || "";
+  html("project", state.projects.map(project => `<option value="${esc(project.project_id)}">${esc(project.title)}</option>`).join(""));
+  $("project").value = state.projectId;
+  state.sessionId = localStorage.getItem(`literary-ai-session-${state.projectId}`) || null;
+  localStorage.setItem("literary-ai-project", state.projectId);
+  $("empty").classList.toggle("hidden", Boolean(state.projectId));
+  for (const id of ["pages", "rail"]) $(id).classList.toggle("hidden", !state.projectId);
+  $("rail").classList.toggle("collapsed", narrow.matches);
+}
+async function loadWorkspace({ chapterNumber, reload = false } = {}) {
+  const id = state.projectId;
+  if (!id) return setView("ai");
+  const data = await request(`/api/workspace/${encodeURIComponent(id)}`);
+  if (state.projectId !== id) return;
+  state.data = data;
+  state.plans = data.plans || [];
+  state.drafts = data.drafts || [];
+  state.candidates = data.candidates || [];
+  state.objects = data.objects || [];
+  text("active-model", data.model || "本地模式");
+  $("test-model").classList.toggle("hidden", !data.model);
+  const saved = chapterNumber ?? state.chapter?.chapter_number ?? Number(localStorage.getItem(chapterKey()));
+  const number = state.drafts.some(d => d.chapter_number === saved) ? saved : data.recent_chapter;
+  if (!hasUnsavedDraft()) {
+    if (!number) {
+      state.chapter = state.revision = null;
+      localStorage.removeItem(chapterKey());
+    } else if (reload || number !== state.chapter?.chapter_number) {
+      await loadDraft(number);
+      if (state.projectId !== id) return;
+    }
+  }
+  renderOutline();
+  if (state.view !== "ai") renderAI();
+  setView(state.view);
+}
+async function boot(afterLogin = false) {
+  if (!afterLogin) {
+    applyTheme(); iconize(); bind();
+    if (!(await ensureAuthenticated())) return;
+  }
+  await refresh();
+}
+function renderOutline() { const nodes = state.plans.slice().sort((a, b) => a.order - b.order); html("outline", nodes.map((node) => `<button class="outline-item ${node.plan_id === state.selectedPlan ? "current" : ""} ${node.parent_id ? "outline-indent" : ""}" data-select-plan="${esc(node.plan_id)}">${esc(KIND[node.kind])} · ${esc(node.title)}</button>`).join("")); }
+function metrics() { const stats = state.data?.stats || {}; return `<div class="metric"><strong>${stats.words || 0}</strong><span>正文总字数</span></div><div class="metric"><strong>${stats.chapter || 0}</strong><span>章节计划</span></div><div class="metric"><strong>${stats.scene || 0}</strong><span>场景计划</span></div><div class="metric"><strong>${stats.pending || 0}</strong><span>待审阅候选</span></div>`; }
+function renderHome() { const project = selectedProject(); if (!project) return; text("book-title", project.title); text("synopsis", project.concept || "可以直接开始写，简介随时可以补充。"); text("stage", project.current_stage || "CURRENT STAGE / 创作进行中"); html("stats", metrics()); const drafts = state.drafts.slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))); html("recent", drafts.length ? drafts.map((draft) => `<div class="list-item"><i data-icon="pen"></i><div><div class="title">${esc(draft.title)}</div><div class="sub">${draft.word_count || 0} 字 · ${esc(draft.updated_at || "")}</div></div><span class="spacer"></span><button data-open-chapter="${draft.chapter_number}">打开 →</button></div>`).join("") : `<div class="list-item"><span class="muted">还没有章节草稿。</span></div>`); const total = state.plans.length; const done = state.plans.filter((node) => node.status === "done").length; html("progress", `<div class="row"><strong>${done} / ${total || 0}</strong><span class="spacer"></span><span class="muted">规划节点已完成</span></div><div class="progress"><i style="width:${total ? done / total * 100 : 0}%"></i></div>`); iconize(); }
+function renderSettings() { const project = selectedProject(); if (!project) return; const form = $("settings-form"); ["concept", "style_goal", "current_stage", "world_summary", "character_summary", "outline_summary"].forEach((key) => { if (form.elements[key]) form.elements[key].value = project[key] || ""; }); const types = [["character", "角色"], ["relation", "关系"], ["outline", "大纲"], ["scene", "场景"], ["chapter", "章节"], ["note", "笔记"]]; html("object-types", types.map(([key, label]) => `<button class="${state.objectType === key ? "active" : ""}" data-object-type="${key}">${label}</button>`).join("")); const objects = state.objects.filter((object) => object.object_type === state.objectType); html("objects", objects.length ? objects.map((object) => `<div class="object-card"><strong>${esc(object.title)}</strong><p>${esc(object.summary || "暂无摘要")}</p><span class="fine">${esc(object.object_id)}</span></div>`).join("") : `<div class="list-item"><span class="muted">该类型还没有对象。</span></div>`); }
+function renderPlans() {
+  const children = (parent = null) => state.plans.filter((node) => (node.parent_id || null) === parent).sort((a, b) => a.order - b.order).map((node) => `<div class="plan-row ${state.selectedPlan === node.plan_id ? "plan-selected" : ""}" draggable="true" data-plan-drag="${esc(node.plan_id)}"><span class="kind">${KIND[node.kind]}</span><button class="icon" data-select-plan="${esc(node.plan_id)}">${esc(node.title)}</button><span class="summary">${esc(node.summary || "")}</span><span class="spacer"></span><button data-plan-move="${esc(node.plan_id)}" data-direction="up" title="上移">↑</button><button data-plan-move="${esc(node.plan_id)}" data-direction="down" title="下移">↓</button><button data-edit-plan="${esc(node.plan_id)}">编辑</button></div><div class="tree-child">${children(node.plan_id)}</div>`).join("");
+  html("plan-tree", state.plans.length ? children() : `<div class="list-item"><span class="muted">先创建卷、篇章、章节或场景计划。</span></div>`);
+  const node = state.plans.find((item) => item.plan_id === state.selectedPlan);
+  html("node-card", node ? `<h2>${esc(KIND[node.kind])} · ${esc(node.title)}</h2><p>${esc(node.summary || "暂无摘要")}</p><div class="fine">状态：${esc(node.status)} · 顺序：${node.order}</div><div class="actions"><button data-edit-plan="${esc(node.plan_id)}">编辑规划</button><button class="danger" data-plan-delete="${esc(node.plan_id)}">删除规划</button></div>` : "");
+  $("node-card")?.classList.toggle("hidden", !node);
+  html("legacy", (state.data?.legacy || []).length ? state.data.legacy.map((item) => `<div class="list-item"><span>${KIND[item.kind]} · ${esc(item.title)}</span><span class="spacer"></span><span class="fine">只读兼容 · ${esc(item.source)}</span></div>`).join("") : `<div class="list-item"><span class="muted">没有旧对象。</span></div>`);
+}
+function setSave(value, className = "") { text("save-status", value); $("save-status").className = `fine ${className}`; }
+function hasUnsavedDraft() {
+  return state.chapter && ($("draft-editor").value !== state.chapter.content || $("chapter-title").value !== state.chapter.title);
+}
+function canLeaveDraft() {
+  if (!hasUnsavedDraft()) return true;
+  if (narrow.matches) $("rail").classList.add("collapsed");
+  toast("正文有未保存修改，请先保存后再继续。");
+  setView("write");
+  return false;
+}
+function draftOptions() {
+  return state.drafts.map(d => `<option value="${d.chapter_number}">${esc(d.title)}</option>`).join("");
+}
+function renderWrite() {
+  html("chapter", draftOptions());
+  $("chapter").disabled = !state.chapter;
+  $("manuscript").classList.toggle("hidden", !state.chapter);
+  $("no-draft").classList.toggle("hidden", Boolean(state.chapter));
+  const scenes = state.plans.filter(node => node.kind === "scene" && node.parent_id === state.selectedPlan);
+  $("scene-list").classList.toggle("hidden", !state.chapter || !scenes.length);
+  html("chapter-scenes", scenes.map(node => `<div class="list-item"><strong>${esc(node.title)}</strong><span class="fine">${esc(node.summary)}</span></div>`).join(""));
+  if (state.chapter) $("chapter").value = state.chapter.chapter_number;
+}
+async function loadDraft(number) {
+  const id = state.projectId;
+  const draft = await request(`/api/projects/${id}/drafts/${number}`);
+  if (id !== state.projectId) return;
+  state.chapter = draft;
+  state.revision = draft.revision;
+  state.selectedPlan = state.plans.find(node => node.kind === "chapter" && node.chapter_number === number)?.plan_id || null;
+  localStorage.setItem(chapterKey(), number);
+  // Only replace the editor on a real chapter load, not when switching tabs.
+  $("chapter-title").value = draft.title;
+  $("draft-editor").value = draft.content;
+  text("words", `${draft.word_count || 0} 字`);
+  text("version", `版本 ${draft.revision.slice(0, 8)}`);
+  setSave("已加载", "success");
+  renderWrite();
+}
+function renderContext() {
+  html("sources", SOURCES.map(([key, label]) => `<label class="context-check"><input type="checkbox" data-source="${key}" ${state.source.has(key) ? "checked" : ""}> ${label}</label>`).join(""));
+  html("source-objects", state.objects.length ? state.objects.slice(0, 40).map((object) => `<label class="context-check"><input type="checkbox" data-context-object="${esc(object.object_id)}" ${state.contextObjectIds.has(object.object_id) ? "checked" : ""}> ${esc(object.object_type)} · ${esc(object.title)}</label>`).join("") : `<p class="fine">暂无可指定对象。</p>`);
+  text("context-summary", `${state.source.size} 个上下文来源 · ${state.contextObjectIds.size} 个指定对象`);
+}
+function renderConversation() { const messages = state.session?.messages || []; html("conversation", messages.length ? messages.map((message) => `<div class="conversation-message ${message.role === "assistant" ? "assistant" : "user"}"><span class="fine">${message.role === "assistant" ? "AI" : "我"}</span><p>${esc(message.content)}</p></div>`).join("") : `<p class="fine">新对话尚未有消息。</p>`); }
+function renderAI() {
+  const scenes = state.plans.filter((node) => node.kind === "scene"); $("scene").innerHTML = `<option value="">不指定场景计划（快速生成）</option>` + scenes.map((node) => `<option value="${esc(node.plan_id)}">${esc(node.title)}</option>`).join("");
+  html("target", draftOptions() || '<option value="">确认后自动创建第一章</option>');
+  if (state.chapter) $("target").value = state.chapter.chapter_number;
+  updateTask();
+  $("discussion-target").innerHTML = `<option value="">不指定对象</option>` + state.objects.map((object) => `<option value="${esc(object.object_id)}">${esc(object.object_type)} · ${esc(object.title)}</option>`).join("");
+  const pending = state.candidates.filter((candidate) => candidate.status === "pending"); $("candidate").innerHTML = `<option value="">选择候选结果</option>` + pending.map((candidate) => `<option value="${esc(candidate.candidate_id)}">${esc(LABEL[candidate.operation] || candidate.operation)} · ${esc(candidate.preview)}</option>`).join(""); if (state.candidateId) $("candidate").value = state.candidateId;
+  text("pending-count", pending.length ? `· ${pending.length}` : ""); text("review-count", pending.length || ""); text("agent-hint", state.data?.agent_available ? "Agent 已启用。" : "当前为本地 heuristic：可验证普通流程，Agent 需要远程模型。");
+  html("inbox", pending.slice(0, 4).map((candidate) => `<div class="candidate-item" data-candidate="${candidate.candidate_id}"><strong>${LABEL[candidate.operation] || candidate.operation}</strong><small>${esc(candidate.preview)}</small></div>`).join("") || `<p class="fine">暂无待审阅候选。</p>`); renderContext(); renderConversation();
+}
+function openRail(tab) {
+  for (const id of ["tools", "review", "context"]) $(id).classList.toggle("hidden", tab !== id);
+  $("rail").classList.remove("collapsed");
+  $("rail").scrollTop = 0;
+}
+function clearCandidate() {
+  state.candidate = state.candidateId = null;
+  $("candidate").value = "";
+  html("review-body", "");
+  openRail("tools");
+  if (narrow.matches) $("rail").classList.add("collapsed");
+}
+async function showCandidate(id) {
+  renderCandidate(await request(`/api/candidates/${id}`));
+}
+function renderCandidate(candidate) {
+  const id = candidate.candidate_id;
+  if (candidate.project_id !== state.projectId || candidate.status !== "pending") return;
+  state.candidate = candidate;
+  state.candidateId = id;
+  $("candidate").value = id;
+  const target = state.drafts.find(d => d.chapter_number === candidate.chapter_number);
+  const first = !candidate.chapter_number && !state.drafts.length;
+  const destination = target ? `追加到《${esc(target.title)}》` : candidate.chapter_number ? "原章节不存在，请核对正文。"
+    : first ? "确认后创建第一章" : `<label>追加到 <select id="review-target">${draftOptions()}</select></label>`;
+  const reviewOnly = first && !["generate", "rewrite"].includes(candidate.operation);
+  html("review-body", `
+    <strong>${reviewOnly ? "仅标为已阅，不写入正文" : destination}</strong>
+    <textarea id="candidate-text" aria-label="编辑候选正文" rows="14">${esc(candidate.content)}</textarea>
+    <p id="review-warning" class="fine hidden" role="alert"></p>
+    <div class="actions"><button data-candidate-action="reject">拒绝</button>
+    <button class="primary" data-candidate-action="apply" ${candidate.chapter_number && !target ? "disabled" : ""}>
+      ${reviewOnly ? "标为已阅" : first ? "确认写入第一章" : "确认追加"}</button></div>`);
+  if ($("review-target") && state.chapter) $("review-target").value = state.chapter.chapter_number;
+  openRail("review");
+}
+async function loadSession(id) {
+  const project = state.projectId;
+  const session = await request(`/api/sessions/${encodeURIComponent(id)}`);
+  if (project !== state.projectId || state.sessionId !== id) return;
+  state.session = session;
+  renderConversation();
+}
+async function openVaultFile(path) { const response = await request("/api/vault/read", { method: "POST", body: JSON.stringify({ path }) }); modal(`Vault · ${path}`, `<pre>${esc(response.content)}</pre>`, async () => {}); }
+async function openSession(id) { const session = await request(`/api/sessions/${encodeURIComponent(id)}`); modal(session.title || "会话详情", `<div class="conversation-preview">${(session.messages || []).map((message) => `<div><strong>${message.role === "assistant" ? "AI" : "我"}</strong><p>${esc(message.content)}</p></div>`).join("")}</div>`, async () => {}); }
+async function previewSession(id) { const response = await request("/api/vault/sync-preview", { method: "POST", body: JSON.stringify({ session_id: id }) }); modal("归档预览", `<p class="fine">${esc(response.note || "")}</p><pre>${esc(JSON.stringify(response, null, 2))}</pre>`, async () => {}); }
+async function closeSession(id) { modal("确认归档会话", "<p>归档后摘要、证据和画像候选才会写入 Vault，原始会话仍保存在应用数据中。</p>", async () => { await request(`/api/chat/session/${encodeURIComponent(id)}/close`, { method: "POST", body: "{}" }); state.sessionId = null; state.session = null; await loadWorkspace(); toast("会话已归档"); }); }
+function renderSessions() { const sessions = state.data?.sessions || []; return `<h2>会话归档</h2><p class="fine">作品讨论会持续保存在会话中，确认归档后才写入 Vault。</p>${sessions.length ? sessions.map((session) => `<div class="list-item"><div><strong>${esc(session.title || "未命名会话")}</strong><div class="fine">${esc(session.task_type || "讨论")} · ${esc(session.status)} · ${esc(session.updated_at || "")}</div></div><span class="spacer"></span><button data-session-action="open" data-session-id="${esc(session.session_id)}">查看</button><button data-session-action="preview" data-session-id="${esc(session.session_id)}">预览</button>${session.status === "active" ? `<button data-session-action="close" data-session-id="${esc(session.session_id)}">归档</button>` : ""}</div>`).join("") : `<p class="muted">暂无会话。你可以在快速创作中发起作品讨论。</p>`}`; }
+async function loadProfileArchive() { const response = await request("/api/profile/pending"); const pending = response.pending || []; const current = await request("/api/profile/current").catch(() => ({})); html("records", `<div class="paper stack"><h2>作者画像</h2><p class="fine">画像更新先进入待审阅区，接受或拒绝后才改变长期画像。</p><pre>${esc(JSON.stringify(current.profile?.preferences || {}, null, 2))}</pre></div>`); html("pending-profiles", `<div class="paper stack"><h2>待审阅作者画像</h2>${pending.length ? pending.map((item) => `<div class="list-item"><div><strong>${esc(item.filename)}</strong><small>${esc((item.preview || []).join(" "))}</small></div><span class="spacer"></span><button data-profile-action="accept" data-profile-file="${esc(item.filename)}">接受</button><button class="danger" data-profile-action="reject" data-profile-file="${esc(item.filename)}">拒绝</button></div>`).join("") : `<p class="muted">暂无待审阅画像。</p>`}</div>`); }
+async function previewMigration() { const preview = await request(`/api/projects/${state.projectId}/migration/preview`, { method: "POST", body: "{}" }); state.migrationPreview = preview; html("records", `<div class="paper stack"><h2>规划迁移预览</h2><p>将新增 ${preview.proposed.length} 个规划文件；不会移动、删除或覆盖旧 Markdown。</p><div class="actions"><button data-action="apply-migration" ${preview.proposed.length ? "class=primary" : "disabled"}>确认新增规划</button><button data-action="refresh-migration">重新预览</button></div><pre>${esc(JSON.stringify({ proposed: preview.proposed, conflicts: preview.conflicts, skipped: preview.skipped }, null, 2))}</pre></div>`); html("pending-profiles", ""); }
+function renderArchiveTabs() { const tabs = [["sessions", "会话归档"], ["files", "Vault 文件"], ["profile", "作者画像"], ["migration", "规划迁移"]]; html("archive-tabs", tabs.map(([key, label]) => `<button class="${state.archiveView === key ? "active" : ""}" data-archive="${key}">${label}</button>`).join("")); }
+async function showArchiveTab(view) { state.archiveView = view || "sessions"; localStorage.setItem("literary-ai-archive-view", state.archiveView); renderArchiveTabs(); html("records", `<div class="paper stack"><p class="muted">正在读取……</p></div>`); html("pending-profiles", ""); try { if (state.archiveView === "sessions") html("records", `<div class="paper stack">${renderSessions()}</div>`); if (state.archiveView === "files") { const response = await request("/api/vault/files"); html("records", `<div class="paper stack"><h2>Vault 文件</h2><div class="list">${(response.files || []).map((file) => `<button class="list-item" data-file="${esc(file.path)}"><span>${esc(file.title)}</span><span class="spacer"></span><span class="fine">${esc(file.path)}</span></button>`).join("") || `<p class="muted">暂无 Markdown 文件。</p>`}</div></div>`); } if (state.archiveView === "profile") await loadProfileArchive(); if (state.archiveView === "migration") await previewMigration(); } catch (error) { toast(error.message); } }
+function applyTheme() { if (localStorage.getItem("literary-ai-theme") === "dark") document.body.dataset.theme = "dark"; }
+function modal(title, body, submit) { $("modal-title").textContent = title; $("modal-body").innerHTML = body; $("modal-error").textContent = ""; $("modal").showModal(); $("modal-form").onsubmit = async (event) => { event.preventDefault(); try { await submit(new FormData($("modal-form"))); $("modal").close(); await loadWorkspace(); } catch (error) { $("modal-error").textContent = error.message; } }; }
+function newProject() {
+  if (!canLeaveDraft()) return;
+  modal("新建作品", `<label>作品标题<input name="title" required autofocus></label>
+    <details class="optional-context"><summary>简介和风格（选填）</summary>
+    <label>作品简介<textarea name="concept"></textarea></label><label>风格目标<input name="style_goal"></label></details>`, async form => {
+    const project = await request("/api/projects", { method: "POST", body: JSON.stringify(Object.fromEntries(form)) });
+    state.projects.push(project);
+    chooseProject(project.project_id);
   });
 }
-
-function parseDelimited(value) {
-  return String(value || "")
-    .split("/")
-    .map((item) => item.trim())
-    .filter(Boolean);
+function planOptions(currentId, kind) { const allowed = new Set({ volume: [], arc: ["volume"], chapter: ["volume", "arc"], scene: ["chapter"] }[kind] || []); return [`<option value="">无上级</option>`, ...state.plans.filter((node) => node.plan_id !== currentId && allowed.has(node.kind)).sort((a, b) => a.order - b.order).map((node) => `<option value="${esc(node.plan_id)}">${esc(KIND[node.kind])} · ${esc(node.title)}</option>`)].join(""); }
+function planFormData(form, node = null) { const data = Object.fromEntries(form); if (data.order !== undefined) data.order = Number(data.order || 0); if (!data.parent_id) data.parent_id = null; data.linked_object_ids = String(data.linked_object_ids || "").split(",").map((value) => value.trim()).filter(Boolean); if (data.chapter_number) data.chapter_number = Number(data.chapter_number); else delete data.chapter_number; if (node) data.kind = node.kind; return data; }
+function planFormBody(node = null) { const current = node || { kind: "volume", title: "", summary: "", parent_id: "", status: "planned", order: state.plans.length + 1, chapter_number: "", linked_object_ids: [] }; return `<label>类型<select name="kind" ${node ? "disabled" : ""}>${Object.entries(KIND).map(([key, label]) => `<option value="${key}" ${current.kind === key ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>标题<input name="title" value="${esc(current.title)}" required></label><label>摘要<textarea name="summary">${esc(current.summary || "")}</textarea></label><label>上级规划<select name="parent_id">${planOptions(node?.plan_id, current.kind)}</select></label><div class="pair"><label>状态<select name="status">${["planned", "in_progress", "done", "blocked", "archived"].map((status) => `<option value="${status}" ${current.status === status ? "selected" : ""}>${status}</option>`).join("")}</select></label><label>顺序<input name="order" type="number" min="0" value="${current.order}"></label></div><label>绑定草稿章节号（仅章节）<input name="chapter_number" type="number" min="1" value="${current.chapter_number || ""}"></label><label>关联对象 ID（逗号分隔）<input name="linked_object_ids" value="${esc((current.linked_object_ids || []).join(", "))}"></label>`; }
+function newPlan() { modal("新建规划", planFormBody(), async (form) => { await request(`/api/projects/${state.projectId}/plans`, { method: "POST", body: JSON.stringify(planFormData(form)) }); }); const kind = $("modal-form").querySelector('select[name="kind"]'); kind.addEventListener("change", () => { const parent = $("modal-form").querySelector('select[name="parent_id"]'); parent.innerHTML = planOptions(null, kind.value); }); }
+function editPlan(id) { const node = state.plans.find((item) => item.plan_id === id); if (!node) return toast("未找到规划。"); modal("编辑规划", planFormBody(node) + `<button type="button" class="danger" data-plan-delete="${esc(id)}">删除此规划</button>`, async (form) => { await request(`/api/projects/${state.projectId}/plans/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(planFormData(form, node)) }); }); $("modal-form").querySelector('select[name="parent_id"]').value = node.parent_id || ""; }
+function deletePlan(id) { if ($("modal").open) $("modal").close(); modal("删除规划", "<p>只会删除 plans 中的规划文件，不会删除旧对象或正文。存在下级节点时后端会拒绝操作。</p>", async () => { await request(`/api/projects/${state.projectId}/plans/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" }); state.selectedPlan = null; }); }
+async function movePlan(id, direction) { const node = state.plans.find((item) => item.plan_id === id); if (!node) return; const siblings = state.plans.filter((item) => (item.parent_id || null) === (node.parent_id || null)).sort((a, b) => a.order - b.order); const index = siblings.findIndex((item) => item.plan_id === id); const other = siblings[index + (direction === "up" ? -1 : 1)]; if (!other) return; await request(`/api/projects/${state.projectId}/plans/${encodeURIComponent(node.plan_id)}`, { method: "PUT", body: JSON.stringify({ order: other.order }) }); await request(`/api/projects/${state.projectId}/plans/${encodeURIComponent(other.plan_id)}`, { method: "PUT", body: JSON.stringify({ order: node.order }) }); await loadWorkspace(); }
+async function reorderPlan(sourceId, targetId) { if (!sourceId || !targetId || sourceId === targetId) return; const source = state.plans.find((node) => node.plan_id === sourceId); const target = state.plans.find((node) => node.plan_id === targetId); if (!source || !target || (source.parent_id || null) !== (target.parent_id || null)) return toast("只能在同一层级内调整顺序。"); const siblings = state.plans.filter((node) => (node.parent_id || null) === (source.parent_id || null)).sort((a, b) => a.order - b.order); const reordered = siblings.filter((node) => node.plan_id !== sourceId); const index = reordered.findIndex((node) => node.plan_id === targetId); reordered.splice(index, 0, source); for (let position = 0; position < reordered.length; position += 1) { const node = reordered[position]; if (node.order !== position + 1) await request(`/api/projects/${state.projectId}/plans/${encodeURIComponent(node.plan_id)}`, { method: "PUT", body: JSON.stringify({ order: position + 1 }) }); } await loadWorkspace(); }
+function newObject() { modal("新建对象", `<label>类型<select name="object_type"><option value="character">角色</option><option value="relation">关系</option><option value="scene">场景</option><option value="note">笔记</option></select></label><label>标题<input name="title" required></label><label>摘要<textarea name="summary"></textarea></label>`, async (form) => request(`/api/projects/${state.projectId}/objects`, { method: "POST", body: JSON.stringify(Object.fromEntries(form)) })); }
+const isChat = task => ["project_discussion", "discuss", "agent"].includes(task);
+function setTask(task) {
+  text("task-error", "");
+  $("task").value = task;
+  setView("ai");
+  if (narrow.matches) $("rail").classList.add("collapsed");
+  $("prompt").focus();
 }
-
-function setText(node, text) {
-  if (node) node.textContent = text;
+function updateTask() {
+  const task = $("task").value;
+  const chat = isChat(task);
+  $("scene-field").classList.toggle("hidden", task !== "generate");
+  $("target-field").classList.toggle("hidden", !["generate", "rewrite", "analyze"].includes(task));
+  $("context-options").classList.toggle("hidden", chat);
+  for (const id of ["discussion-fields", "conversation", "new-session", "preview-session"]) $(id).classList.toggle("hidden", !chat);
+  const scene = task === "generate" && state.plans.find(node => node.plan_id === $("scene").value);
+  const binding = scene && state.plans.find(node => node.plan_id === scene.parent_id)?.chapter_number;
+  if (binding) $("target").value = binding;
+  else if ($("target").disabled && state.chapter) $("target").value = state.chapter.chapter_number;
+  $("target").disabled = Boolean(binding) || !state.drafts.length;
+  text("send", chat ? "发送消息" : "生成候选");
 }
-
-function setHtml(node, html) {
-  if (node) node.innerHTML = html;
-}
-
-function setSaveStatus(text, stateName = "") {
-  if (!nodes.saveStatus) return;
-  nodes.saveStatus.textContent = text;
-  nodes.saveStatus.className = `save-status${stateName ? ` ${stateName}` : ""}`;
-}
-
-async function request(url, options = {}) {
-  const response = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    credentials: "same-origin",
-    ...options,
-  });
-  if (response.status === 401) {
-    showLoginGate();
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error || "unauthorized");
-  }
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload.error || payload.summary || `Request failed: ${response.status}`);
-  }
-  return payload;
-}
-
-function showLoginGate() {
-  let gate = document.getElementById("login-gate");
-  if (!gate) {
-    gate = document.createElement("div");
-    gate.id = "login-gate";
-    document.body.appendChild(gate);
-  }
-  gate.classList.remove("hidden");
-  gate.style.cssText =
-    "position:fixed;inset:0;background:rgba(10,10,20,0.92);backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:center;z-index:9999;";
-  gate.innerHTML = `
-    <div id="login-form">
-      <h2>登录 Literary AI</h2>
-      <p id="login-error"></p>
-      <input id="login-password" type="password" placeholder="应用口令" autocomplete="current-password">
-      <button id="login-submit" type="button">登录</button>
-    </div>
-  `;
-  const input = document.getElementById("login-password");
-  const errBox = document.getElementById("login-error");
-  const submitBtn = document.getElementById("login-submit");
-
-  async function doLogin() {
-    errBox.textContent = "";
-    submitBtn.disabled = true;
-    submitBtn.textContent = "登录中…";
-    try {
-      const response = await fetch("/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ password: input.value }),
-      });
-      if (response.status === 429) {
-        errBox.textContent = "尝试次数过多，请稍后再试。";
-        return;
-      }
-      if (!response.ok) {
-        errBox.textContent = "口令错误，请重试。";
-        return;
-      }
-      gate.style.display = "none";
-      boot().catch((error) => {
-        setText(nodes.sessionStatus, `初始化失败：${error.message}`);
-      });
-    } catch (error) {
-      errBox.textContent = `登录失败：${error.message}`;
-    } finally {
-      submitBtn.disabled = false;
-      submitBtn.textContent = "登录";
-    }
-  }
-
-  submitBtn.addEventListener("click", doLogin);
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      doLogin();
-    }
-  });
-  input.focus();
-}
-
-async function ensureAuthenticated() {
+function deleteDraft() { if (!state.chapter) return; const chapterNumber = state.chapter.chapter_number; modal("删除章节", `<p>确认删除《${esc(state.chapter.title)}》吗？该操作只删除 drafts 中的章节文件，不会删除规划或旧对象。</p>`, async () => { await request(`/api/projects/${state.projectId}/drafts/${chapterNumber}`, { method: "DELETE", body: "{}" }); state.chapter = null; state.revision = null; }); }
+async function testModel() {
+  const projectId = state.projectId;
+  const button = $("test-model");
+  if (button.disabled || $("send").disabled) return;
+  button.disabled = $("send").disabled = true;
+  text("task-error", "");
+  text("model-result", "正在发送固定测试短句，不含作品内容…");
   try {
-    const status = await fetch("/auth/status", { credentials: "same-origin" }).then((r) => r.json());
-    if (status.password_configured && !status.authenticated) {
-      showLoginGate();
-      return false;
-    }
-    return true;
+    const result = await request("/api/model/test", { method: "POST", body: "{}" });
+    if (projectId === state.projectId) text("model-result", result.message);
   } catch (error) {
-    return true;
+    if (projectId !== state.projectId) return;
+    text("model-result", "");
+    text("task-error", `短句测试失败：${error.message}`);
+  } finally {
+    button.disabled = $("send").disabled = false;
   }
 }
-
-function renderMessage(targetNode, role, content, signals = []) {
-  if (!targetNode) return;
-  const article = document.createElement("article");
-  article.className = `message ${role}`;
-  article.innerHTML = `
-    <small>${role === "assistant" ? "AI" : "你"}</small>
-    <div>${escapeHtml(content).replaceAll("\n", "<br>")}</div>
-  `;
-  if (signals.length) {
-    const chips = document.createElement("div");
-    chips.className = "chips";
-    for (const signal of dedupeItems(signals).slice(0, 4)) {
-      const chip = document.createElement("span");
-      chip.className = "chip";
-      chip.textContent = signal;
-      chips.appendChild(chip);
-    }
-    article.appendChild(chips);
-  }
-  targetNode.appendChild(article);
-  targetNode.scrollTop = targetNode.scrollHeight;
-}
-
-function renderProfile(bundle) {
-  if (!nodes.profile || !nodes.reviewActions) return;
-  state.profileBundle = bundle;
-  const profile = bundle.profile || {};
-  const sections = [
-    ["核心偏好", dedupeItems(bundle.core_preferences || [])],
-    ["明确反感", dedupeItems(bundle.core_anti_preferences || [])],
-    ["风格信号", dedupeItems(bundle.core_style_signals || [])],
-    ["待确认理解", dedupeItems(bundle.recent_pending_understandings || [])],
-  ];
-  const recentChanges = dedupeItems(bundle.recent_profile_changes || []);
-  const cards = sections
-    .map(([label, items]) => {
-      const value = items.length ? items.map(escapeHtml).join(" / ") : "暂无";
-      return `<p><strong>${label}</strong><br>${value}</p>`;
-    })
-    .join("");
-
-  setHtml(
-    nodes.profile,
-    `
-      <p><strong>核心摘要</strong><br>${COPY.emptyProfile}</p>
-      ${cards}
-      <p><strong>最近变化</strong><br>${recentChanges.length ? recentChanges.map(escapeHtml).join(" / ") : "暂无"}</p>
-      <p><strong>最近更新时间</strong><br>${escapeHtml(profile.updated_at || "未记录")}</p>
-    `,
-  );
-
-  renderReviewActions(bundle.pending_understandings || []);
-}
-
-function renderReviewActions(reviews) {
-  if (!nodes.reviewActions) return;
-  if (!reviews.length) {
-    setHtml(nodes.reviewActions, `<p>${COPY.noPendingReviews}</p>`);
-    return;
-  }
-  setHtml(
-    nodes.reviewActions,
-    reviews
-      .map(
-        (record) => `
-          <div class="stack" data-review-id="${escapeHtml(record.review_id)}">
-            <p><strong>${escapeHtml(record.note)}</strong><br>${escapeHtml(record.related_project_id || "全局理解")}</p>
-            <label>
-              修正内容
-              <input
-                data-review-revise="${escapeHtml(record.review_id)}"
-                type="text"
-                placeholder="如果要修正，可以在这里写更准确的表达"
-              >
-            </label>
-            <div class="action-row">
-              <button type="button" data-review-action="confirm" data-review-id="${escapeHtml(record.review_id)}">确认</button>
-              <button type="button" data-review-action="revise" data-review-id="${escapeHtml(record.review_id)}">修正</button>
-              <button type="button" data-review-action="delete" data-review-id="${escapeHtml(record.review_id)}">删除</button>
-            </div>
-          </div>
-        `,
-      )
-      .join(""),
-  );
-}
-
-function renderPendingProfiles(pending) {
-  if (!nodes.pendingProfiles) return;
-  if (!pending.length) {
-    setHtml(nodes.pendingProfiles, `<p>当前没有待审阅的候选画像。</p>`);
-    return;
-  }
-  setHtml(
-    nodes.pendingProfiles,
-    pending
-      .map((item) => {
-        const preview = (item.preview || []).map((line) => escapeHtml(line)).join("<br>");
-        return `
-          <div class="stack" data-pending-filename="${escapeHtml(item.filename)}">
-            <p><strong>候选画像（待审阅）</strong><br>
-            ${escapeHtml(item.created_at || "日期未记录")} · 置信度 ${escapeHtml(item.confidence || "未记录")}</p>
-            ${preview ? `<p>${preview}</p>` : ""}
-            <div class="action-row">
-              <button type="button" data-pending-action="accept" data-pending-filename="${escapeHtml(item.filename)}">接受并写入主画像</button>
-              <button type="button" data-pending-action="reject" data-pending-filename="${escapeHtml(item.filename)}">拒绝</button>
-            </div>
-          </div>
-        `;
-      })
-      .join(""),
-  );
-}
-
-async function loadPendingProfiles() {
-  if (!nodes.pendingProfiles) return;
-  const payload = await request("/api/profile/pending");
-  renderPendingProfiles(payload.pending || []);
-}
-
-async function handlePendingProfileAction(event) {
-  const button = event.target.closest("[data-pending-action]");
-  if (!button) return;
-  const action = button.getAttribute("data-pending-action");
-  const filename = button.getAttribute("data-pending-filename");
-  if (!action || !filename) return;
-  try {
-    await request(`/api/profile/pending/${encodeURIComponent(filename)}/${action}`, {
-      method: "POST",
-      body: JSON.stringify({}),
+async function sendTask(event) {
+  event.preventDefault();
+  if ($("send").disabled) return;
+  text("model-result", "");
+  const task = $("task").value, projectId = state.projectId;
+  const content = $("prompt").value;
+  text("task-error", "");
+  if (!content.trim()) return toast("请先输入要求或片段。");
+  const chat = isChat(task);
+  const payload = { project_id: projectId, content, context_sources: [...state.source], context_object_ids: [...state.contextObjectIds] };
+  if (chat) {
+    const object = state.objects.find(item => item.object_id === $("discussion-target").value);
+    Object.assign(payload, {
+      task_type: task === "project_discussion" ? task : "discuss", mode: task === "agent" ? "agent" : "reader",
+      session_id: state.sessionId || undefined, goal: $("goal").value,
+      constraints: $("constraints").value.split("/").map(value => value.trim()).filter(Boolean),
+      target_object_type: object?.object_type, target_object_id: object?.object_id,
     });
-    await Promise.all([loadProfile(), loadPendingProfiles()]);
-  } catch (error) {
-    setText(nodes.sessionStatus, `处理候选画像失败：${error.message}`);
-  }
-}
-
-function renderProjectOptions(projects) {
-  const mainValue = nodes.projectSelect?.value || state.selectedProjectId || "";
-  const discussionValue = nodes.discussionProjectSelect?.value || "";
-  const draftValue = nodes.draftProjectSelect?.value || draftState.projectId || "";
-  const options = projects
-    .map((project) => `<option value="${escapeHtml(project.project_id)}">${escapeHtml(project.title)}</option>`)
-    .join("");
-
-  if (nodes.projectSelect) {
-    nodes.projectSelect.innerHTML = `<option value="">不绑定作品</option>${options}`;
-    nodes.projectSelect.value = mainValue;
-  }
-  if (nodes.discussionProjectSelect) {
-    nodes.discussionProjectSelect.innerHTML = `<option value="">暂不绑定作品</option>${options}`;
-    nodes.discussionProjectSelect.value = discussionValue;
-  }
-  if (nodes.draftProjectSelect) {
-    nodes.draftProjectSelect.innerHTML = `<option value="">选择作品</option>${options}`;
-    nodes.draftProjectSelect.value = draftValue;
-  }
-}
-
-function renderProjectSummary(context) {
-  if (!nodes.projectSummary) return;
-  if (!context || !context.project) {
-    setHtml(nodes.projectSummary, `<p>${COPY.noProjectSummary}</p>`);
-    return;
-  }
-  const { project } = context;
-  const lines = [
-    ["作品", project.title],
-    ["风格目标", project.style_goal || "暂无"],
-    ["当前阶段", project.current_stage || "暂无"],
-    ["角色", (context.characters || []).join(" / ") || "暂无"],
-    ["关系", (context.relations || []).join(" / ") || "暂无"],
-    ["章节", (context.chapters || []).join(" / ") || "暂无"],
-    ["场景", (context.scene_notes || []).join(" / ") || "暂无"],
-  ];
-  setHtml(
-    nodes.projectSummary,
-    lines.map(([label, value]) => `<p><strong>${label}</strong><br>${escapeHtml(value)}</p>`).join(""),
-  );
-}
-
-function renderObjectSummary(objects) {
-  if (!nodes.objectSummary) return;
-  if (!objects.length) {
-    setHtml(nodes.objectSummary, `<p>${COPY.noObjectSummary}</p>`);
-    return;
-  }
-  setHtml(
-    nodes.objectSummary,
-    objects
-      .slice(0, 12)
-      .map((item) => {
-        const firstTemplate = Object.entries(item.template_fields || {}).find(([, values]) => Array.isArray(values) && values.length);
-        const templateText = firstTemplate ? `${firstTemplate[0]}：${firstTemplate[1].join(" / ")}` : item.object_id;
-        return `
-          <p>
-            <strong>${escapeHtml(objectTypeLabel(item.object_type))}</strong><br>
-            ${escapeHtml(item.title)}<br>
-            ${escapeHtml(templateText)}
-          </p>
-        `;
-      })
-      .join(""),
-  );
-}
-
-function objectTypeLabel(type) {
-  const map = {
-    character: "角色",
-    relation: "关系",
-    chapter: "章节",
-    scene: "场景",
-    note: "笔记",
-    review: "分析",
-    outline: "大纲",
-    output: "输出",
-  };
-  return map[type] || type;
-}
-
-function renderArchive(targetNode, payload, fallbackText = COPY.noArchivePreview) {
-  if (!targetNode) return;
-  if (!payload) {
-    setHtml(targetNode, `<p>${fallbackText}</p>`);
-    return;
-  }
-
-  if (payload.planned_files) {
-    const draftItems = (payload.discussion_object_drafts || [])
-      .map((item) => `${objectTypeLabel(item.object_type)} / ${item.title}`)
-      .map((item) => `<li>${escapeHtml(item)}</li>`)
-      .join("");
-    setHtml(
-      targetNode,
-      `
-        <p><strong>会话</strong><br>${escapeHtml(payload.title || "未命名会话")}</p>
-        <p><strong>关联作品</strong><br>${escapeHtml(payload.project_id || "未绑定")}</p>
-        <div class="archive-block"><strong>即将写入</strong><ul class="file-list">${payload.planned_files.map((item) => `<li class="file-path">${escapeHtml(item)}</li>`).join("")}</ul></div>
-        <p><strong>本轮目标需求</strong><br>${(payload.discussion_requirements || []).map(escapeHtml).join("<br>") || "暂无"}</p>
-        <p><strong>建议版本摘要</strong><br>${escapeHtml(payload.suggested_revision_summary || payload.summary || payload.note || "暂无")}</p>
-        ${draftItems ? `<div class="archive-block"><strong>计划生成的对象草稿</strong><ul class="file-list">${draftItems}</ul></div>` : ""}
-      `,
-    );
-    return;
-  }
-
-  const digest = payload.latest_digest || {};
-  const write = payload.latest_vault_write || {};
-  const isDiscussion = Boolean(
-    digest.discussion_summary ||
-      (Array.isArray(write.written_files) &&
-        write.written_files.some((item) => String(item).includes("\\inbox\\") || String(item).includes("/notes/"))),
-  );
-
-  if (isDiscussion) {
-    const draftItems = (digest.discussion_object_drafts || [])
-      .map((item) => `${objectTypeLabel(item.object_type)} / ${item.title}`)
-      .map((item) => `<li>${escapeHtml(item)}</li>`)
-      .join("");
-    setHtml(
-      targetNode,
-      `
-        <p><strong>归档状态</strong><br>${escapeHtml(write.summary || "尚未归档")}</p>
-        <div class="archive-block"><strong>写入文件</strong><ul class="file-list">${(write.written_files || []).map((item) => `<li class="file-path">${escapeHtml(item)}</li>`).join("") || "<li>暂无</li>"}</ul></div>
-        <p><strong>本轮目标需求</strong><br>${(digest.discussion_requirements || []).map(escapeHtml).join("<br>") || "暂无"}</p>
-        <p><strong>讨论摘要</strong><br>${escapeHtml(digest.discussion_summary || digest.summary || "暂无")}</p>
-        <p><strong>候选方案</strong><br>${(digest.discussion_options || []).map(escapeHtml).join("<br>") || "暂无"}</p>
-        <p><strong>下一步问题</strong><br>${(digest.discussion_next_questions || []).map(escapeHtml).join("<br>") || "暂无"}</p>
-        ${draftItems ? `<div class="archive-block"><strong>已生成草稿对象</strong><ul class="file-list">${draftItems}</ul></div>` : ""}
-      `,
-    );
-    return;
-  }
-
-  const objectDrafts = (digest.object_drafts || [])
-    .map((item) => `${objectTypeLabel(item.object_type)} / ${item.title}`)
-    .map(escapeHtml)
-    .join("<br>");
-
-  setHtml(
-    targetNode,
-    `
-      <p><strong>归档状态</strong><br>${escapeHtml(write.summary || "尚未归档")}</p>
-      <div class="archive-block"><strong>写入文件</strong><ul class="file-list">${(write.written_files || []).map((item) => `<li class="file-path">${escapeHtml(item)}</li>`).join("") || "<li>暂无</li>"}</ul></div>
-      <p><strong>待确认理解</strong><br>${(digest.pending_understandings || []).map(escapeHtml).join("<br>") || "暂无"}</p>
-      <p><strong>沉淀对象</strong><br>${objectDrafts || "暂无"}</p>
-      <p><strong>会话总结</strong><br>${escapeHtml(digest.summary || "暂无")}</p>
-    `,
-  );
-}
-
-function updateDiscussionTargetHint() {
-  if (!nodes.discussionTargetHint || !nodes.discussionProjectSelect) return;
-  const projectId = nodes.discussionProjectSelect.value;
-  if (!projectId) {
-    setText(nodes.discussionTargetHint, COPY.inboxHint);
-    return;
-  }
-  const project = state.projects.find((item) => item.project_id === projectId);
-  setText(
-    nodes.discussionTargetHint,
-    project ? `当前已绑定《${project.title}》，将归档到该作品的 notes。` : COPY.selectedProjectHint,
-  );
-}
-
-function collectContextSources() {
-  const sources = Array.from(document.querySelectorAll("[data-context-source]:checked")).map((node) =>
-    node.getAttribute("data-context-source"),
-  );
-  if ((nodes.projectSelect?.value || state.selectedProjectId) && sources.length === 0) {
-    return ["project_summary", "outline"];
-  }
-  return sources.filter(Boolean);
-}
-
-function updateContextSourceSummary() {
-  if (!nodes.contextSourceSummary) return;
-  const sources = collectContextSources();
-  const labels = {
-    project_summary: "项目摘要",
-    outline: "大纲",
-    characters: "角色",
-    relations: "关系",
-    chapters: "章节",
-    scenes: "场景",
-    selected_objects: "指定对象",
-    draft_editor: "当前草稿",
-  };
-  if (!sources.length) {
-    setText(nodes.contextSourceSummary, "默认会在绑定作品时调用项目摘要和大纲。");
-    return;
-  }
-  setText(nodes.contextSourceSummary, `当前将调用：${sources.map((item) => labels[item] || item).join(" / ")}`);
-}
-
-function renderObjectTemplateFields() {
-  if (!nodes.objectTemplateFields || !nodes.objectType) return;
-  const fields = OBJECT_TEMPLATES[nodes.objectType.value] || [];
-  if (!fields.length) {
-    setHtml(nodes.objectTemplateFields, "<p>这里会根据对象类型显示更细的模板字段。</p>");
-    return;
-  }
-  setHtml(
-    nodes.objectTemplateFields,
-    fields
-      .map(
-        (field) => `
-          <label>
-            ${escapeHtml(field)}
-            <input type="text" data-template-field="${escapeHtml(field)}" placeholder="填写${escapeHtml(field)}">
-          </label>
-        `,
-      )
-      .join(""),
-  );
-}
-
-function collectTemplateInputs() {
-  const inputs = {};
-  if (!nodes.objectTemplateFields) return inputs;
-  for (const input of nodes.objectTemplateFields.querySelectorAll("[data-template-field]")) {
-    const key = input.getAttribute("data-template-field");
-    const value = parseDelimited(input.value);
-    if (key && value.length) inputs[key] = value;
-  }
-  return inputs;
-}
-
-function countWords(text) {
-  const chinese = (String(text || "").match(/[\u4e00-\u9fff]/g) || []).length;
-  const english = (String(text || "").match(/[a-zA-Z]+/g) || []).length;
-  return chinese + english;
-}
-
-function renderChapterList(chapters) {
-  if (!nodes.chapterList) return;
-  draftState.chapters = chapters;
-  if (!chapters.length) {
-    setHtml(nodes.chapterList, `<p class="empty-copy">${COPY.noDrafts}</p>`);
-    return;
-  }
-
-  setHtml(
-    nodes.chapterList,
-    chapters
-      .map((chapter) => {
-        const active = draftState.activeChapter === chapter.chapter_number ? " active" : "";
-        return `
-          <button class="chapter-item${active}" type="button" data-chapter="${chapter.chapter_number}">
-            <span>${escapeHtml(chapter.title)}</span>
-            <span>${chapter.word_count} 字</span>
-          </button>
-        `;
-      })
-      .join(""),
-  );
-}
-
-function resetDraftEditor() {
-  draftState.activeChapter = null;
-  draftState.lastSavedContent = "";
-  if (nodes.draftEditor) nodes.draftEditor.value = "";
-  if (nodes.chapterTitle) nodes.chapterTitle.value = "";
-  if (nodes.wordCount) nodes.wordCount.textContent = "0 字";
-  setSaveStatus(COPY.unsaved);
-}
-
-async function loadDraftChapters(projectId) {
-  draftState.projectId = projectId || "";
-  if (!projectId) {
-    draftState.chapters = [];
-    if (nodes.chapterList) setHtml(nodes.chapterList, `<p class="empty-copy">${COPY.noDraftProject}</p>`);
-    resetDraftEditor();
-    return;
-  }
-
-  try {
-    const payload = await request(`/api/projects/${projectId}/drafts`);
-    renderChapterList(payload.chapters || []);
-    if (payload.chapters?.length) {
-      const preferred =
-        payload.chapters.find((item) => item.chapter_number === draftState.activeChapter) || payload.chapters[0];
-      await loadDraftContent(projectId, preferred.chapter_number);
-    } else {
-      resetDraftEditor();
-    }
-  } catch (error) {
-    if (nodes.chapterList) {
-      setHtml(nodes.chapterList, `<p class="empty-copy">加载章节失败：${escapeHtml(error.message)}</p>`);
-    }
-  }
-}
-
-async function loadDraftContent(projectId, chapterNumber) {
-  try {
-    const chapter = await request(`/api/projects/${projectId}/drafts/${chapterNumber}`);
-    draftState.activeChapter = chapterNumber;
-    draftState.lastSavedContent = chapter.content || "";
-    if (nodes.draftEditor) nodes.draftEditor.value = chapter.content || "";
-    if (nodes.chapterTitle) nodes.chapterTitle.value = chapter.title || "";
-    if (nodes.wordCount) nodes.wordCount.textContent = `${chapter.word_count || countWords(chapter.content || "")} 字`;
-    setSaveStatus(COPY.saved, "saved");
-    renderChapterList(draftState.chapters.map((item) => (item.chapter_number === chapterNumber ? chapter : item)));
-  } catch (error) {
-    setSaveStatus(`加载失败：${error.message}`, "error");
-  }
-}
-
-function currentDraftMeta() {
-  return draftState.chapters.find((item) => item.chapter_number === draftState.activeChapter) || null;
-}
-
-function titleChanged() {
-  const current = currentDraftMeta();
-  return Boolean(current && nodes.chapterTitle && current.title !== nodes.chapterTitle.value);
-}
-
-async function saveDraft() {
-  if (!draftState.projectId || !draftState.activeChapter || !nodes.draftEditor || !nodes.chapterTitle) return;
-  const content = nodes.draftEditor.value;
-  const title = nodes.chapterTitle.value.trim();
-  if (content === draftState.lastSavedContent && !titleChanged()) return;
-
-  setSaveStatus(COPY.saving, "saving");
-  try {
-    const result = await request(`/api/projects/${draftState.projectId}/drafts/${draftState.activeChapter}`, {
-      method: "PUT",
-      body: JSON.stringify({ title, content }),
-    });
-    draftState.lastSavedContent = content;
-    if (nodes.wordCount) nodes.wordCount.textContent = `${result.word_count ?? countWords(content)} 字`;
-    setSaveStatus(COPY.saved, "saved");
-    draftState.chapters = draftState.chapters.map((item) =>
-      item.chapter_number === draftState.activeChapter
-        ? {
-            ...item,
-            title: title || item.title,
-            word_count: result.word_count ?? countWords(content),
-            updated_at: result.updated_at || item.updated_at,
-          }
-        : item,
-    );
-    renderChapterList(draftState.chapters);
-  } catch (error) {
-    setSaveStatus(`保存失败：${error.message}`, "error");
-  }
-}
-
-function debounceAutoSave() {
-  if (draftState.debounceTimer) clearTimeout(draftState.debounceTimer);
-  draftState.debounceTimer = setTimeout(() => {
-    saveDraft().catch(() => {});
-  }, 1200);
-}
-
-function handleEditorInput() {
-  if (!nodes.draftEditor || !nodes.wordCount) return;
-  nodes.wordCount.textContent = `${countWords(nodes.draftEditor.value)} 字`;
-  debounceAutoSave();
-}
-
-async function createNewChapter() {
-  if (!draftState.projectId) {
-    setSaveStatus("请先选择作品，再创建章节。", "error");
-    return;
-  }
-  try {
-    const nextNumber = draftState.chapters.length + 1;
-    const chapter = await request(`/api/projects/${draftState.projectId}/drafts`, {
-      method: "POST",
-      body: JSON.stringify({ title: `第${nextNumber}章` }),
-    });
-    await loadDraftChapters(draftState.projectId);
-    await loadDraftContent(draftState.projectId, chapter.chapter_number);
-  } catch (error) {
-    setSaveStatus(`创建失败：${error.message}`, "error");
-  }
-}
-
-async function openImportModal() {
-  if (!draftState.projectId) {
-    setSaveStatus("请先选择作品，再导入文件。", "error");
-    return;
-  }
-  if (!nodes.importModal || !nodes.importFileList) return;
-  nodes.importModal.classList.remove("hidden");
-  setHtml(nodes.importFileList, `<p>${COPY.scanningVault}</p>`);
-  try {
-    const payload = await request("/api/vault/files");
-    const files = payload.files || [];
-    if (!files.length) {
-      setHtml(nodes.importFileList, `<p>${COPY.noVaultFiles}</p>`);
-      return;
-    }
-    setHtml(
-      nodes.importFileList,
-      files
-        .map(
-          (file) => `
-            <div class="file-item">
-              <div>
-                <strong>${escapeHtml(file.title)}</strong>
-                <span class="file-path">${escapeHtml(file.path)}</span>
-              </div>
-              <button class="ghost" type="button" data-import-path="${escapeHtml(file.path)}">导入</button>
-            </div>
-          `,
-        )
-        .join(""),
-    );
-  } catch (error) {
-    setHtml(nodes.importFileList, `<p>扫描失败：${escapeHtml(error.message)}</p>`);
-  }
-}
-
-async function importFile(sourcePath) {
-  if (!draftState.projectId || !nodes.importModal) return;
-  try {
-    const chapter = await request(`/api/projects/${draftState.projectId}/drafts/import`, {
-      method: "POST",
-      body: JSON.stringify({ source_path: sourcePath }),
-    });
-    nodes.importModal.classList.add("hidden");
-    await loadDraftChapters(draftState.projectId);
-    await loadDraftContent(draftState.projectId, chapter.chapter_number);
-    setSaveStatus(`${COPY.importedPrefix}${chapter.title}`, "saved");
-  } catch (error) {
-    setSaveStatus(`导入失败：${error.message}`, "error");
-  }
-}
-
-function sendSelectionToAI() {
-  if (!nodes.draftEditor || !nodes.composer) return;
-  const editor = nodes.draftEditor;
-  const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd).trim();
-  const whole = editor.value.trim();
-  if (!selected && !whole) return;
-  state.draftContext = whole || null;
-  nodes.composer.value = selected ? `${COPY.draftSelectionPrompt}\n\n${selected}` : COPY.draftWholePrompt;
-  nodes.composer.focus();
-}
-
-function renderToolResult(title, data) {
-  const container = document.getElementById("literary-tool-results");
-  if (!container) return;
-  container.classList.remove("hidden");
-
-  let body = "";
-  if (data.summary) {
-    body += `<p><strong>摘要</strong><br>${escapeHtml(data.summary)}</p>`;
-  }
-  if (data.planted?.length) {
-    body += `<p><strong>已铺设伏笔</strong></p><ul>${data.planted.map((item) => `<li>第${item.chapter}章：${escapeHtml(item.excerpt)} — ${escapeHtml(item.hint)}</li>`).join("")}</ul>`;
-  }
-  if (data.paid_off?.length) {
-    body += `<p><strong>已回收伏笔</strong></p><ul>${data.paid_off.map((item) => `<li>第${item.planted_at}章铺 → 第${item.paid_at}章收：${escapeHtml(item.note)}</li>`).join("")}</ul>`;
-  }
-  if (data.dangling?.length) {
-    body += `<p><strong>悬而未决</strong></p><ul>${data.dangling.map((item) => `<li>第${item.planted_at}章：${escapeHtml(item.risk)}</li>`).join("")}</ul>`;
-  }
-  if (data.suggestions?.length) {
-    body += `<p><strong>建议</strong></p><ul>${data.suggestions.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
-  }
-  if (data.scenes?.length) {
-    body += `<p><strong>场景切分</strong></p><ul>${data.scenes.map((item) => `<li>段落 ${item.start}-${item.end}：${escapeHtml(item.mode)}，情绪强度 ${item.intensity}/10</li>`).join("")}</ul>`;
-  }
-  if (data.bottlenecks?.length) {
-    body += `<p><strong>节奏瓶颈</strong></p><ul>${data.bottlenecks.map((item) => `<li>${escapeHtml(item.range)}：${escapeHtml(item.reason)} → ${escapeHtml(item.suggestion)}</li>`).join("")}</ul>`;
-  }
-  if (data.curve?.length) {
-    body += `<p><strong>情绪曲线</strong><br>${data.curve.join(" → ")}</p>`;
-  }
-
-  if (!body) {
-    body = `<p>${escapeHtml(data.summary || "分析完成，无特殊发现。")}</p>`;
-  }
-
-  container.innerHTML = `
-    <div class="tool-result-card">
-      <div class="panel-heading">
-        <div><p class="section-tag">Tool Result</p><h3>${escapeHtml(title)}</h3></div>
-        <button class="ghost" type="button" onclick="this.closest('.tool-results').classList.add('hidden')">关闭</button>
-      </div>
-      ${body}
-    </div>
-  `;
-}
-
-async function runForeshadowingTool() {
-  const projectId = nodes.projectSelect?.value || state.selectedProjectId;
-  if (!projectId) {
-    renderToolResult("伏笔检查", { summary: "请先选择一个作品。" });
-    return;
-  }
-  const chapterNumbers = draftState.chapters.map((ch) => ch.chapter_number);
-  if (!chapterNumbers.length) {
-    renderToolResult("伏笔检查", { summary: "当前作品没有章节草稿，请先创建或导入章节。" });
-    return;
-  }
-  try {
-    const data = await request("/api/tools/foreshadowing", {
-      method: "POST",
-      body: JSON.stringify({ project_id: projectId, chapter_numbers: chapterNumbers }),
-    });
-    renderToolResult("伏笔检查", data);
-  } catch (error) {
-    renderToolResult("伏笔检查", { summary: `请求失败：${error.message}` });
-  }
-}
-
-
-async function runPacingTool() {
-  const projectId = nodes.projectSelect?.value || state.selectedProjectId;
-  const chapterNumber = draftState.activeChapter;
-  const chapterText = nodes.draftEditor?.value?.trim();
-  if (!chapterText) {
-    renderToolResult("节奏分析", { summary: "请先打开一个章节并在编辑器中写入内容。" });
-    return;
-  }
-  try {
-    const data = await request("/api/tools/pacing", {
-      method: "POST",
-      body: JSON.stringify({
-        project_id: projectId || null,
-        chapter_number: chapterNumber,
-        chapter_text: chapterText,
-      }),
-    });
-    renderToolResult(`节奏分析 — 第${chapterNumber || "?"}章`, data);
-  } catch (error) {
-    renderToolResult("节奏分析", { summary: `请求失败：${error.message}` });
-  }
-}
-
-function renderAgentResult(result) {
-  const container = document.getElementById("agent-result");
-  if (!container || !result) return;
-  container.classList.remove("hidden");
-
-  let stepsHtml = "";
-  if (result.steps?.length) {
-    stepsHtml = result.steps.map((step, i) => {
-      let traceHtml = "";
-      if (step.tool_trace?.length) {
-        traceHtml = `<ul class="tool-trace">${step.tool_trace.map((t) => `<li>调用 <code>${escapeHtml(t.tool)}</code> → ${t.result?.error ? `<span class="error">${escapeHtml(t.result.error)}</span>` : "成功"}</li>`).join("")}</ul>`;
-      }
-      return `
-        <details${i === result.steps.length - 1 ? " open" : ""}>
-          <summary>步骤 ${i + 1}：${escapeHtml(step.goal)}</summary>
-          <p>${escapeHtml(step.output || "无产出").replaceAll("\n", "<br>")}</p>
-          ${traceHtml}
-        </details>
-      `;
-    }).join("");
-  }
-
-  container.innerHTML = `
-    <div class="tool-result-card">
-      <div class="panel-heading">
-        <div>
-          <p class="section-tag">Agent Result</p>
-          <h3>${result.passed ? "完成" : "部分完成"}${result.retries ? `（重试 ${result.retries} 次）` : ""}</h3>
-        </div>
-        <button class="ghost" type="button" onclick="this.closest('.agent-result').classList.add('hidden')">关闭</button>
-      </div>
-      ${result.plan_summary ? `<p><strong>规划</strong><br>${escapeHtml(result.plan_summary)}</p>` : ""}
-      ${stepsHtml}
-      ${result.issues?.length ? `<p><strong>问题</strong><br>${result.issues.map(escapeHtml).join("<br>")}</p>` : ""}
-    </div>
-  `;
-}
-
-async function loadProfile() {
-  const bundle = await request("/api/profile/current");
-  renderProfile(bundle);
-  await loadPendingProfiles();
-}
-
-async function loadProjects() {
-  const payload = await request("/api/projects");
-  state.projects = payload.projects || [];
-  renderProjectOptions(state.projects);
-  updateDiscussionTargetHint();
-  if (state.selectedProjectId) {
-    await Promise.all([loadProjectContext(state.selectedProjectId), loadObjects(state.selectedProjectId)]);
   } else {
-    renderProjectSummary(null);
-    renderObjectSummary([]);
+    payload.operation = task;
+    if (task === "generate" && $("scene").value) payload.scene_plan_id = $("scene").value;
+    if (task !== "brainstorm" && $("target").value) payload.chapter_number = Number($("target").value);
   }
-}
-
-async function loadProjectContext(projectId) {
-  if (!projectId) {
-    state.selectedProjectId = "";
-    renderProjectSummary(null);
-    return;
-  }
-  const context = await request(`/api/projects/${projectId}`);
-  state.selectedProjectId = projectId;
-  renderProjectSummary(context);
-}
-
-async function loadObjects(projectId) {
-  if (!projectId) {
-    state.projectObjects = [];
-    renderObjectSummary([]);
-    return;
-  }
-  const types = ["character", "relation", "chapter", "scene", "note", "review"];
-  const collections = await Promise.all(types.map((type) => request(`/api/projects/${projectId}/objects/${type}`)));
-  state.projectObjects = collections.flatMap((item) => item.objects || []);
-  renderObjectSummary(state.projectObjects);
-}
-
-function buildChatPayload({ content, sessionId, projectId, taskType, inputType, mode, goal, constraints, allowRewrite }) {
-  const contextSources = collectContextSources();
-  const contextObjectIds = parseDelimited(nodes.contextObjectIds?.value || "");
-  if (state.draftContext && !contextSources.includes("draft_editor")) {
-    contextSources.push("draft_editor");
-  }
-  return {
-    session_id: sessionId,
-    content,
-    input_type: inputType,
-    mode,
-    task_type: taskType,
-    allow_rewrite: allowRewrite,
-    project_id: projectId || null,
-    goal: goal || "",
-    constraints,
-    target_object_type: nodes.targetObjectType?.value || null,
-    target_object_id: nodes.targetObjectId?.value.trim() || null,
-    linked_object_ids: parseDelimited(nodes.linkedObjectIds?.value || ""),
-    context_sources: contextSources,
-    context_object_ids: contextObjectIds,
-    draft_context: state.draftContext || null,
-  };
-}
-
-async function refreshProjectPanels(projectId) {
-  if (!projectId) return;
-  await Promise.all([loadProjectContext(projectId), loadObjects(projectId)]);
-}
-
-async function handleChatSubmit(event) {
-  event.preventDefault();
-  if (!nodes.composer || !nodes.messages) return;
-  const content = nodes.composer.value.trim();
-  if (!content) return;
-
-  const isAgentMode = document.getElementById("agent-mode")?.checked;
-  state.lastUserText = content;
-  renderMessage(nodes.messages, "user", content);
-  nodes.composer.value = "";
-  setText(nodes.sessionStatus, isAgentMode ? "Agent 执行中…" : COPY.processing);
-
+  $("test-model").disabled = $("send").disabled = true;
+  text("send", chat ? "发送中…" : "生成中…");
   try {
-    if (isAgentMode) {
-      const payload = await request("/api/chat/message", {
-        method: "POST",
-        body: JSON.stringify({
-          content,
-          mode: "agent",
-          session_id: state.sessionId,
-          project_id: nodes.projectSelect?.value || state.selectedProjectId || null,
-          goal: nodes.goal?.value.trim() || "",
-        }),
-      });
-      state.sessionId = payload.session.session_id;
-      state.selectedProjectId = payload.session.project_id || nodes.projectSelect?.value || "";
-      setText(nodes.sessionStatus, `当前会话：${payload.session.title}`);
-      renderAgentResult(payload.agent_result);
-      renderMessage(nodes.messages, "assistant", payload.agent_result.final_reply);
-      await refreshProjectPanels(state.selectedProjectId);
-      return;
+    const url = chat ? "/api/chat/message" : `/api/projects/${projectId}/generation/task`;
+    const response = await request(url, { method: "POST", body: JSON.stringify(payload) });
+    if (state.projectId !== projectId) return;
+    if (response.session?.session_id) {
+      state.sessionId = response.session.session_id;
+      state.session = response.session;
+      localStorage.setItem(`literary-ai-session-${projectId}`, state.sessionId);
     }
-
-    const payload = await request("/api/chat/message", {
-      method: "POST",
-      body: JSON.stringify(
-        buildChatPayload({
-          content,
-          sessionId: state.sessionId,
-          projectId: nodes.projectSelect?.value || state.selectedProjectId,
-          taskType: nodes.taskType?.value || "discuss",
-          inputType: nodes.inputType?.value || "literature_chat",
-          mode: nodes.mode?.value || "reader",
-          goal: nodes.goal?.value.trim(),
-          constraints: parseDelimited(nodes.constraints?.value || ""),
-          allowRewrite: Boolean(nodes.allowRewrite?.checked),
-        }),
-      ),
+    const candidate = response.candidate || response;
+    await loadWorkspace();
+    if (state.projectId !== projectId) return;
+    if (candidate.candidate_id) renderCandidate(candidate);
+    if ($("prompt").value === content) $("prompt").value = "";
+  } catch (error) {
+    if (state.projectId !== projectId) return;
+    if (error.code?.startsWith("provider_") && $("task").value === task) {
+      text("task-error", error.message);
+    } else toast(error.message);
+  } finally { $("test-model").disabled = $("send").disabled = false; updateTask(); }
+}
+async function saveDraft() {
+  const chapter = state.chapter;
+  if (!chapter) return;
+  const title = $("chapter-title").value, content = $("draft-editor").value;
+  setSave("保存中…");
+  try {
+    const result = await request(`/api/projects/${state.projectId}/drafts/${chapter.chapter_number}`, {
+      method: "PUT", body: JSON.stringify({ title, content, revision: state.revision }),
     });
-
-    state.sessionId = payload.session.session_id;
-    state.selectedProjectId = payload.session.project_id || nodes.projectSelect?.value || "";
-    state.draftContext = null;
-    setText(nodes.sessionStatus, `当前会话：${payload.session.title}`);
-    renderMessage(nodes.messages, "assistant", payload.assistant_message.content, payload.lightweight_signals);
-
-    const preview = await request("/api/vault/sync-preview", {
-      method: "POST",
-      body: JSON.stringify({ session_id: state.sessionId }),
-    });
-    renderArchive(nodes.archive, preview, COPY.noArchivePreview);
-
-    if (state.selectedProjectId && nodes.projectSelect) {
-      nodes.projectSelect.value = state.selectedProjectId;
-      await refreshProjectPanels(state.selectedProjectId);
+    if (chapter !== state.chapter) return;
+    state.revision = result.revision;
+    const saved = { title: title.trim() || chapter.title, word_count: result.word_count, updated_at: result.updated_at };
+    Object.assign(chapter, saved, { revision: result.revision, content });
+    const summary = state.drafts.find(d => d.chapter_number === chapter.chapter_number);
+    if (summary) Object.assign(summary, saved);
+    if ($("chapter-title").value === title) $("chapter-title").value = saved.title;
+    renderWrite();
+    text("version", `版本 ${state.revision.slice(0, 8)}`);
+    if (hasUnsavedDraft()) return setSave("有未保存修改");
+    text("words", `${result.word_count} 字`);
+    setSave("已保存", "success");
+  } catch (error) { setSave(error.message, "error"); }
+}
+async function createDraft() {
+  if (!canLeaveDraft()) return;
+  const draft = await request(`/api/projects/${state.projectId}/drafts`, { method: "POST", body: "{}" });
+  await loadWorkspace({ chapterNumber: draft.chapter_number });
+  setView("write");
+}
+async function applyCandidate(action) {
+  const candidate = state.candidate;
+  if (!candidate || candidate.project_id !== state.projectId) return;
+  const applying = action === "apply";
+  if (applying && !canLeaveDraft()) return;
+  const body = { project_id: state.projectId };
+  if (applying) {
+    body.content = $("candidate-text").value;
+    const target = candidate.chapter_number || Number($("review-target")?.value);
+    if (target) {
+      body.chapter_number = target;
+      body.revision = candidate.source_context.draft_revision || (state.chapter?.chapter_number === target ? state.revision : undefined);
+    } else if (!["generate", "rewrite"].includes(candidate.operation)) body.mode = "review";
+  }
+  const buttons = $$("[data-candidate-action]");
+  buttons.forEach(button => button.disabled = true);
+  try {
+    const result = await request(`/api/candidates/${candidate.candidate_id}/${action}`, { method: "POST", body: JSON.stringify(body) });
+    if (state.projectId !== candidate.project_id) return;
+    if (candidate === state.candidate) clearCandidate();
+    const written = applying && result.application?.mode !== "review";
+    await loadWorkspace(written ? { chapterNumber: result.chapter_number, reload: true } : {});
+    if (written && state.projectId === candidate.project_id) {
+      setView("write");
+      toast(`已写入《${state.chapter.title}》`);
+    } else toast(applying ? "已标为已阅" : "候选已拒绝");
+  } catch (error) {
+    if (error.code !== "draft_changed" || state.candidate !== candidate) return toast(error.message);
+    // Never retry silently. Show the new ending before a second explicit confirmation.
+    if (body.chapter_number) {
+      const targetDraft = await request(`/api/projects/${candidate.project_id}/drafts/${body.chapter_number}`);
+      if (state.candidate !== candidate) return;
+      candidate.source_context.draft_revision = targetDraft.revision;
+      text("review-warning", `章节已变化，请核对最新结尾后再确认：${targetDraft.content.slice(-140)}`);
+    } else {
+      await loadWorkspace({ reload: true });
+      if (state.candidate !== candidate) return;
+      renderCandidate({ ...candidate, content: body.content });
+      text("review-warning", "已有新章节，请核对写入位置后再确认。");
     }
-  } catch (error) {
-    setText(nodes.sessionStatus, `请求失败：${error.message}`);
-  }
+    $("review-warning").classList.remove("hidden");
+  } finally { buttons.forEach(button => button.disabled = false); }
 }
-
-async function handleDiscussionSubmit(event) {
-  event.preventDefault();
-  if (!nodes.discussionComposer || !nodes.discussionMessages) return;
-  const content = nodes.discussionComposer.value.trim();
-  if (!content) return;
-
-  renderMessage(nodes.discussionMessages, "user", content);
-  nodes.discussionComposer.value = "";
-  setText(nodes.discussionStatus, COPY.discussionProcessing);
-
-  try {
-    const payload = await request("/api/chat/message", {
-      method: "POST",
-      body: JSON.stringify({
-        session_id: state.discussionSessionId,
-        content,
-        input_type: "literature_chat",
-        mode: "reader",
-        task_type: "project_discussion",
-        project_id: nodes.discussionProjectSelect?.value || null,
-        goal: nodes.discussionGoal?.value.trim() || "",
-        constraints: parseDelimited(nodes.discussionConstraints?.value || ""),
-        target_object_type: nodes.discussionTargetType?.value || "auto",
-        target_object_id: nodes.discussionTargetObjectId?.value.trim() || null,
-        linked_object_ids: parseDelimited(nodes.discussionLinkedObjectIds?.value || ""),
-      }),
-    });
-
-    state.discussionSessionId = payload.session.session_id;
-    setText(nodes.discussionStatus, `当前讨论：${payload.session.title}`);
-    renderMessage(nodes.discussionMessages, "assistant", payload.assistant_message.content, payload.lightweight_signals);
-
-    const preview = await request("/api/vault/sync-preview", {
-      method: "POST",
-      body: JSON.stringify({ session_id: state.discussionSessionId }),
-    });
-    renderArchive(nodes.discussionArchive, preview, COPY.noDiscussionArchivePreview);
-  } catch (error) {
-    setText(nodes.discussionStatus, `讨论失败：${error.message}`);
-  }
+async function refresh() {
+  const response = await request("/api/projects");
+  state.projects = response.projects || [];
+  if (state.projectId && !selectedProject()) chooseProject(state.projects[0]?.project_id || "");
+  else fillProjects();
+  await loadWorkspace({ reload: true });
 }
-
-async function handleCloseSession() {
-  if (!state.sessionId) return;
-  setText(nodes.sessionStatus, COPY.archiving);
-  try {
-    const payload = await request(`/api/chat/session/${state.sessionId}/close`, {
-      method: "POST",
-      body: "{}",
-    });
-    setText(nodes.sessionStatus, COPY.archived);
-    renderArchive(nodes.archive, payload, COPY.noArchivePreview);
-
-    if (nodes.allowRewrite?.checked && state.lastUserText) {
-      const rewrite = await request("/api/analysis/rewrite", {
-        method: "POST",
-        body: JSON.stringify({
-          content: state.lastUserText,
-          project_id: state.selectedProjectId || null,
-          styles: ["克制版", "留白版", "张力强化版"],
-        }),
-      });
-      renderMessage(
-        nodes.messages,
-        "assistant",
-        rewrite.summary,
-        (rewrite.rewrite_versions || []).map((item) => item.label),
-      );
-    }
-
-    await Promise.all([loadProfile(), loadProjects()]);
-  } catch (error) {
-    setText(nodes.sessionStatus, `归档失败：${error.message}`);
-  }
-}
-
-async function handleCloseDiscussion() {
-  if (!state.discussionSessionId) return;
-  setText(nodes.discussionStatus, COPY.discussionArchiving);
-  try {
-    const payload = await request(`/api/chat/session/${state.discussionSessionId}/close`, {
-      method: "POST",
-      body: "{}",
-    });
-    setText(nodes.discussionStatus, COPY.discussionArchived);
-    renderArchive(nodes.discussionArchive, payload, COPY.noDiscussionArchivePreview);
-    await Promise.all([loadProfile(), loadProjects()]);
-  } catch (error) {
-    setText(nodes.discussionStatus, `归档失败：${error.message}`);
-  }
-}
-
-async function handleProjectCreate(event) {
-  event.preventDefault();
-  if (!nodes.projectTitle?.value.trim()) return;
-  try {
-    const project = await request("/api/projects", {
-      method: "POST",
-      body: JSON.stringify({
-        title: nodes.projectTitle.value.trim(),
-        concept: nodes.projectConcept?.value.trim() || "",
-        style_goal: nodes.projectStyleGoal?.value.trim() || "",
-      }),
-    });
-
-    if (nodes.projectTitle) nodes.projectTitle.value = "";
-    if (nodes.projectConcept) nodes.projectConcept.value = "";
-    if (nodes.projectStyleGoal) nodes.projectStyleGoal.value = "";
-
-    state.selectedProjectId = project.project_id;
-    await loadProjects();
-
-    if (nodes.projectSelect) nodes.projectSelect.value = project.project_id;
-    if (nodes.discussionProjectSelect) nodes.discussionProjectSelect.value = project.project_id;
-    if (nodes.draftProjectSelect) nodes.draftProjectSelect.value = project.project_id;
-
-    updateDiscussionTargetHint();
-    await loadDraftChapters(project.project_id);
-  } catch (error) {
-    setText(nodes.sessionStatus, `创建作品失败：${error.message}`);
-  }
-}
-
-async function handleObjectCreate(event) {
-  event.preventDefault();
-  if (!state.selectedProjectId || !nodes.objectTitle?.value.trim()) return;
-  try {
-    await request(`/api/projects/${state.selectedProjectId}/objects`, {
-      method: "POST",
-      body: JSON.stringify({
-        object_type: nodes.objectType?.value || "note",
-        title: nodes.objectTitle.value.trim(),
-        summary: nodes.objectSummaryInput?.value.trim() || "",
-        linked_object_ids: parseDelimited(nodes.objectLinkedIds?.value || ""),
-        template_inputs: collectTemplateInputs(),
-      }),
-    });
-    nodes.objectTitle.value = "";
-    if (nodes.objectSummaryInput) nodes.objectSummaryInput.value = "";
-    if (nodes.objectLinkedIds) nodes.objectLinkedIds.value = "";
-    renderObjectTemplateFields();
-    await refreshProjectPanels(state.selectedProjectId);
-  } catch (error) {
-    setText(nodes.sessionStatus, `创建对象失败：${error.message}`);
-  }
-}
-
-async function handleReviewAction(event) {
-  const button = event.target.closest("[data-review-action]");
-  if (!button) return;
-  const action = button.getAttribute("data-review-action");
-  const reviewId = button.getAttribute("data-review-id");
-  const input = nodes.reviewActions?.querySelector(`[data-review-revise="${reviewId}"]`);
-  try {
-    await request(`/api/profile/reviews/${reviewId}`, {
-      method: "POST",
-      body: JSON.stringify({
-        action,
-        revised_note: input ? input.value.trim() : "",
-      }),
-    });
-    await loadProfile();
-  } catch (error) {
-    setText(nodes.sessionStatus, `更新待确认理解失败：${error.message}`);
-  }
-}
-
-function bindDraftArea() {
-  if (nodes.draftEditor) {
-    nodes.draftEditor.addEventListener("input", handleEditorInput);
-    nodes.draftEditor.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        if (draftState.debounceTimer) clearTimeout(draftState.debounceTimer);
-        saveDraft().catch(() => {});
-      }
-    });
-  }
-
-  nodes.chapterList?.addEventListener("click", async (event) => {
-    const item = event.target.closest("[data-chapter]");
-    if (!item || !draftState.projectId) return;
-    const chapterNumber = Number(item.getAttribute("data-chapter"));
-    if (draftState.activeChapter && nodes.draftEditor?.value !== draftState.lastSavedContent) {
-      await saveDraft();
-    }
-    await loadDraftContent(draftState.projectId, chapterNumber);
+async function saveSettings(event) { event.preventDefault(); await request(`/api/projects/${state.projectId}`, { method: "PUT", body: JSON.stringify(Object.fromEntries(new FormData($("settings-form")))) }); toast("设定已保存"); await loadWorkspace(); }
+function bind() {
+  $$('[role="tab"]').forEach((tab) => tab.addEventListener("click", () => setView(tab.id.replace("tab-", ""))));
+  $("project").addEventListener("change", async event => {
+    if (!canLeaveDraft()) { $("project").value = state.projectId; return; }
+    chooseProject(event.target.value);
+    try { await loadWorkspace(); } catch (error) { toast(error.message); }
   });
-
-  nodes.chapterTitle?.addEventListener("input", debounceAutoSave);
-  nodes.newChapterBtn?.addEventListener("click", () => {
-    createNewChapter().catch(() => {});
+  $("task").addEventListener("change", () => { text("task-error", ""); updateTask(); });
+  $("scene").addEventListener("change", updateTask);
+  $("ai-form").addEventListener("submit", sendTask);
+  $("test-model").addEventListener("click", testModel);
+  $("settings-form").addEventListener("submit", saveSettings);
+  $("chapter").addEventListener("change", async event => {
+    if (!canLeaveDraft()) return;
+    try { await loadDraft(Number(event.target.value)); } catch (error) { renderWrite(); toast(error.message); }
   });
-  nodes.reloadDraftsBtn?.addEventListener("click", () => {
-    if (!draftState.projectId) return;
-    loadDraftChapters(draftState.projectId).catch(() => {});
-  });
-  nodes.importFileBtn?.addEventListener("click", () => {
-    openImportModal().catch(() => {});
-  });
-  nodes.importModalClose?.addEventListener("click", () => {
-    nodes.importModal?.classList.add("hidden");
-  });
-  nodes.importModal?.addEventListener("click", (event) => {
-    if (event.target === nodes.importModal) {
-      nodes.importModal.classList.add("hidden");
-    }
-  });
-  nodes.importFileList?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-import-path]");
-    if (!button) return;
-    importFile(button.getAttribute("data-import-path")).catch(() => {});
-  });
-  nodes.sendSelectionBtn?.addEventListener("click", sendSelectionToAI);
-}
-
-function bindForms() {
-  nodes.form?.addEventListener("submit", handleChatSubmit);
-  nodes.discussionForm?.addEventListener("submit", handleDiscussionSubmit);
-  nodes.projectForm?.addEventListener("submit", handleProjectCreate);
-  nodes.objectForm?.addEventListener("submit", handleObjectCreate);
-}
-
-function bindSelectors() {
-  nodes.objectType?.addEventListener("change", renderObjectTemplateFields);
-  document.querySelectorAll("[data-context-source]").forEach((node) => {
-    node.addEventListener("change", updateContextSourceSummary);
-  });
-  nodes.projectSelect?.addEventListener("change", async () => {
-    const projectId = nodes.projectSelect.value;
+  $("draft-editor").addEventListener("input", () => { text("words", `${$("draft-editor").value.length} 字`); setSave("有未保存修改"); });
+  $("account").addEventListener("click", async () => { await request("/auth/logout", { method: "POST" }); location.reload(); }); $("candidate").addEventListener("change", (event) => { if (event.target.value) showCandidate(event.target.value).catch(error => toast(error.message)); else clearCandidate(); });
+  document.addEventListener("change", (event) => { const target = event.target; if (target.matches("[data-source]")) { target.checked ? state.source.add(target.dataset.source) : state.source.delete(target.dataset.source); renderContext(); } if (target.matches("[data-context-object]")) { target.checked ? state.contextObjectIds.add(target.dataset.contextObject) : state.contextObjectIds.delete(target.dataset.contextObject); renderContext(); } });
+  let draggedPlanId = null;
+  document.addEventListener("dragstart", (event) => { const row = event.target.closest("[data-plan-drag]"); if (!row) return; draggedPlanId = row.dataset.planDrag; event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", draggedPlanId); row.classList.add("dragging"); });
+  document.addEventListener("dragend", (event) => { event.target.closest("[data-plan-drag]")?.classList.remove("dragging"); $$(".plan-drop-target").forEach((node) => node.classList.remove("plan-drop-target")); draggedPlanId = null; });
+  document.addEventListener("dragover", (event) => { const row = event.target.closest("[data-plan-drag]"); if (row && draggedPlanId) { event.preventDefault(); row.classList.add("plan-drop-target"); event.dataTransfer.dropEffect = "move"; } });
+  document.addEventListener("dragleave", (event) => { event.target.closest("[data-plan-drag]")?.classList.remove("plan-drop-target"); });
+  document.addEventListener("drop", async (event) => { const row = event.target.closest("[data-plan-drag]"); if (!row || !draggedPlanId) return; event.preventDefault(); const sourceId = draggedPlanId; draggedPlanId = null; try { await reorderPlan(sourceId, row.dataset.planDrag); } catch (error) { toast(error.message); } });
+  document.addEventListener("click", async (event) => {
+    const target = event.target.closest("[data-action],[data-view],[data-task],[data-open-chapter],[data-candidate],[data-candidate-action],[data-object-type],[data-archive],[data-rail],[data-select-plan],[data-tool],[data-edit-plan],[data-plan-delete],[data-plan-move],[data-session-action],[data-profile-action],[data-file]"); if (!target) return;
     try {
-      await Promise.all([loadProjectContext(projectId), loadObjects(projectId)]);
-      updateContextSourceSummary();
-    } catch (error) {
-      setText(nodes.sessionStatus, `加载作品失败：${error.message}`);
-    }
+      if (target.dataset.view) return setView(target.dataset.view); if (target.dataset.action === "cancel") return $("modal").close();
+      if (target.dataset.rail) return openRail(target.dataset.rail);
+      if (target.dataset.action === "new-project") return newProject(); if (target.dataset.action === "new-plan") return newPlan(); if (target.dataset.action === "new-object") return newObject(); if (target.dataset.action === "new-draft") return await createDraft(); if (target.dataset.action === "delete-draft") return deleteDraft(); if (target.dataset.action === "refresh") return await refresh();
+      if (target.dataset.action === "continue") return setView(state.chapter ? "write" : "ai"); if (target.dataset.action === "save") return saveDraft(); if (target.dataset.action === "reload-draft" && state.chapter) return await loadDraft(state.chapter.chapter_number);
+      if (target.dataset.action === "new-session") { state.sessionId = null; state.session = null; localStorage.removeItem(`literary-ai-session-${state.projectId}`); renderConversation(); return toast("已开始新对话"); } if (target.dataset.action === "preview-session") { if (!state.sessionId) return toast("当前还没有可预览的会话。"); return previewSession(state.sessionId); }
+      if (target.dataset.action === "apply-migration") { const preview = state.migrationPreview; if (!preview) return previewMigration(); return modal("确认规划迁移", `<p>将新增 ${preview.proposed.length} 个 plans 文件，不会删除旧文件。</p>`, async () => { await request(`/api/projects/${state.projectId}/migration/apply`, { method: "POST", body: JSON.stringify({ preview_id: preview.preview_id }) }); toast("规划已迁移"); }); } if (target.dataset.action === "refresh-migration") return previewMigration();
+      if (target.dataset.action === "theme") { document.body.dataset.theme = document.body.dataset.theme === "dark" ? "" : "dark"; localStorage.setItem("literary-ai-theme", document.body.dataset.theme || "light"); return; } if (target.dataset.action === "rail") return $("rail").classList.toggle("collapsed"); if (target.dataset.task) return setTask(target.dataset.task);
+      if (target.dataset.openChapter) { if (!canLeaveDraft()) return; await loadDraft(Number(target.dataset.openChapter)); return setView("write"); } if (target.dataset.selectPlan) { state.selectedPlan = target.dataset.selectPlan; localStorage.setItem("literary-ai-plan", state.selectedPlan); renderOutline(); renderPlans(); renderWrite(); return; }
+      if (target.dataset.candidate) return await showCandidate(target.dataset.candidate); if (target.dataset.candidateAction) return await applyCandidate(target.dataset.candidateAction); if (target.dataset.objectType) { state.objectType = target.dataset.objectType; return renderSettings(); } if (target.dataset.archive) { setView("archive"); return showArchiveTab(target.dataset.archive); }
+      if (target.dataset.editPlan) return editPlan(target.dataset.editPlan); if (target.dataset.planDelete) return deletePlan(target.dataset.planDelete); if (target.dataset.planMove) return movePlan(target.dataset.planMove, target.dataset.direction);
+      if (target.dataset.sessionAction === "open") return openSession(target.dataset.sessionId); if (target.dataset.sessionAction === "preview") return previewSession(target.dataset.sessionId); if (target.dataset.sessionAction === "close") return closeSession(target.dataset.sessionId);
+      if (target.dataset.profileAction) { await request(`/api/profile/pending/${encodeURIComponent(target.dataset.profileFile)}/${target.dataset.profileAction}`, { method: "POST", body: "{}" }); toast(target.dataset.profileAction === "accept" ? "画像已接受" : "画像已拒绝"); return showArchiveTab("profile"); } if (target.dataset.file) return openVaultFile(target.dataset.file);
+      if (target.dataset.tool) { const result = await request(`/api/tools/${target.dataset.tool}`, { method: "POST", body: JSON.stringify({ project_id: state.projectId, chapter_number: state.chapter?.chapter_number, chapter_numbers: state.drafts.map((draft) => draft.chapter_number) }) }); html("review-body", `<pre>${esc(JSON.stringify(result, null, 2))}</pre>`); openRail("review"); }
+    } catch (error) { toast(error.message); }
   });
-  nodes.discussionProjectSelect?.addEventListener("change", updateDiscussionTargetHint);
-  nodes.draftProjectSelect?.addEventListener("change", async () => {
-    const projectId = nodes.draftProjectSelect.value;
-    await loadDraftChapters(projectId);
-    if (projectId) {
-      state.selectedProjectId = projectId;
-      if (nodes.projectSelect) nodes.projectSelect.value = projectId;
-      await refreshProjectPanels(projectId);
-    }
-  });
+  $("theme-toggle").addEventListener("click", () => { document.body.dataset.theme = document.body.dataset.theme === "dark" ? "" : "dark"; localStorage.setItem("literary-ai-theme", document.body.dataset.theme || "light"); }); $("modal").addEventListener("click", (event) => { if (event.target.id === "modal") $("modal").close(); }); updateTask();
 }
-
-function bindActions() {
-  nodes.closeSession?.addEventListener("click", () => {
-    handleCloseSession().catch(() => {});
-  });
-  nodes.discussionCloseSession?.addEventListener("click", () => {
-    handleCloseDiscussion().catch(() => {});
-  });
-  nodes.reviewActions?.addEventListener("click", (event) => {
-    handleReviewAction(event).catch(() => {});
-  });
-  nodes.pendingProfiles?.addEventListener("click", (event) => {
-    handlePendingProfileAction(event).catch(() => {});
-  });
-  document.getElementById("tool-foreshadowing")?.addEventListener("click", () => {
-    runForeshadowingTool().catch(() => {});
-  });
-
-  document.getElementById("tool-pacing")?.addEventListener("click", () => {
-    runPacingTool().catch(() => {});
-  });
-}
-
-function preflightDom() {
-  const required = [
-    "chat-form",
-    "composer",
-    "messages",
-    "discussion-form",
-    "discussion-composer",
-    "discussion-messages",
-    "project-select",
-    "discussion-project-select",
-    "draft-project-select",
-    "draft-editor",
-  ];
-  const missing = required.filter((id) => !document.getElementById(id));
-  if (missing.length) {
-    throw new Error(`关键节点缺失：${missing.join(", ")}`);
-  }
-}
-
-function initTheme() {
-  const saved = localStorage.getItem("literary-ai-theme");
-  if (saved === "dark") {
-    document.documentElement.setAttribute("data-theme", "dark");
-  }
-  const btn = document.getElementById("theme-toggle");
-  if (btn) {
-    updateThemeIcon();
-    btn.addEventListener("click", () => {
-      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-      if (isDark) {
-        document.documentElement.removeAttribute("data-theme");
-        localStorage.setItem("literary-ai-theme", "light");
-      } else {
-        document.documentElement.setAttribute("data-theme", "dark");
-        localStorage.setItem("literary-ai-theme", "dark");
-      }
-      updateThemeIcon();
-    });
-  }
-}
-
-function updateThemeIcon() {
-  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-  const icon = document.querySelector(".theme-icon");
-  if (icon) icon.textContent = isDark ? "☀" : "☽";
-}
-
-async function boot() {
-  const ok = await ensureAuthenticated();
-  if (!ok) return;
-  preflightDom();
-  renderObjectTemplateFields();
-  renderArchive(nodes.archive, null, COPY.noArchivePreview);
-  renderArchive(nodes.discussionArchive, null, COPY.noDiscussionArchivePreview);
-  setText(nodes.sessionStatus, COPY.sessionIdle);
-  setText(nodes.discussionStatus, COPY.discussionIdle);
-  updateContextSourceSummary();
-  if (nodes.chapterList) setHtml(nodes.chapterList, `<p class="empty-copy">${COPY.noDraftProject}</p>`);
-  bindForms();
-  bindSelectors();
-  bindActions();
-  bindDraftArea();
-  await Promise.all([loadProfile(), loadProjects()]);
-}
-
-window.addEventListener("beforeunload", () => {
-  if (draftState.projectId && draftState.activeChapter && nodes.draftEditor?.value !== draftState.lastSavedContent) {
-    saveDraft().catch(() => {});
-  }
-});
-
-initTheme();
-
-boot().catch((error) => {
-  setText(nodes.sessionStatus, `初始化失败：${error.message}`);
-  setText(nodes.discussionStatus, `初始化失败：${error.message}`);
-});
+boot().catch((error) => toast(`初始化失败：${error.message}`));

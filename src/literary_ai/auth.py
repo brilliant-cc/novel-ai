@@ -8,12 +8,14 @@ from http import cookies
 
 
 COOKIE_NAME = "literary_ai_session"
+CSRF_HEADER = "X-CSRF-Token"
 
 
 @dataclass(frozen=True)
 class AuthConfig:
     password: str | None
     secret: str
+    cookie_secure: bool = False
 
 
 class AuthManager:
@@ -35,6 +37,8 @@ class AuthManager:
         jar[COOKIE_NAME]["httponly"] = True
         jar[COOKIE_NAME]["path"] = "/"
         jar[COOKIE_NAME]["samesite"] = "Lax"
+        if self.config.cookie_secure:
+            jar[COOKIE_NAME]["secure"] = True
         return jar.output(header="").strip()
 
     def clear_cookie_header(self) -> str:
@@ -44,6 +48,8 @@ class AuthManager:
         jar[COOKIE_NAME]["path"] = "/"
         jar[COOKIE_NAME]["max-age"] = 0
         jar[COOKIE_NAME]["samesite"] = "Lax"
+        if self.config.cookie_secure:
+            jar[COOKIE_NAME]["secure"] = True
         return jar.output(header="").strip()
 
     def is_authenticated(self, cookie_header: str | None) -> bool:
@@ -55,6 +61,15 @@ class AuthManager:
         if morsel is None:
             return False
         return secrets.compare_digest(morsel.value, self._sign("authenticated"))
+
+    def issue_csrf_token(self) -> str:
+        """Return a signed double-submit token readable by the same-origin frontend."""
+        return self._sign("csrf")
+
+    def validate_csrf_token(self, candidate: str | None) -> bool:
+        if not candidate:
+            return False
+        return secrets.compare_digest(candidate, self.issue_csrf_token())
 
     def _sign(self, message: str) -> str:
         digest = hmac.new(self.config.secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()

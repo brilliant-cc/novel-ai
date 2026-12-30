@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.error
-import urllib.request
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from .config import AppConfig
 from .context_budget import RESERVE, Section, estimate_tokens, pack
@@ -23,6 +22,7 @@ from .models import (
     RewriteVersion,
 )
 from .prompts import PromptRepository
+from .remote import ProviderError, chat_message, message_text, resolve_wire_api
 
 
 class ProviderProtocol(Protocol):
@@ -539,8 +539,20 @@ class HeuristicProvider:
 class OpenAICompatibleProvider:
     runtime_mode = "remote"
 
-    def __init__(self, base_url: str, api_key: str, model: str, prompts: dict[str, str], provider_name: str = "openai_compatible") -> None:
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, base_url: str, api_key: str, model: str, prompts: dict[str, str],
+                 provider_name: str = "openai_compatible", *, wire_api: str = "", reasoning_effort: str = "",
+                 responses_stream: bool | None = None) -> None:
+        self.wire_api = resolve_wire_api(base_url, wire_api, provider_name)
+        if responses_stream is None:
+            # This route requires SSE even for a single short reply. Decide before sending, not by retrying.
+            try:
+                host = urlsplit(base_url.strip()).hostname
+            except ValueError:
+                host = None  # Normal URL validation reports the error without logging the URL.
+            responses_stream = provider_name.strip().lower() == "liangrekui" or host == "api.liangrekui.com"
+        self.responses_stream = self.wire_api == "responses" and responses_stream
+        self.reasoning_effort = reasoning_effort
+        self.base_url = base_url.strip()
         self.api_key = api_key
         self.model = model
         self.prompts = prompts
@@ -583,11 +595,11 @@ class OpenAICompatibleProvider:
         )
         versions_payload = payload.get("rewrite_versions")
         if not isinstance(versions_payload, list) or not versions_payload:
-            raise RuntimeError("云模型返回的 rewrite_versions 缺失或格式不正确。")
+            raise ProviderError("format", "云模型返回的 rewrite_versions 缺失或格式不正确。")
         versions: list[RewriteVersion] = []
         for item in versions_payload[:3]:
             if not isinstance(item, dict):
-                raise RuntimeError("云模型返回的 rewrite_versions 项格式不正确。")
+                raise ProviderError("format", "云模型返回的 rewrite_versions 项格式不正确。")
             versions.append(
                 RewriteVersion(
                     label=self._require_str(item, "label"),
@@ -609,7 +621,7 @@ class OpenAICompatibleProvider:
         )
         evidence_payload = payload.get("evidence_candidates", [])
         if not isinstance(evidence_payload, list):
-            raise RuntimeError("云模型返回的 evidence_candidates 格式不正确。")
+            raise ProviderError("format", "云模型返回的 evidence_candidates 格式不正确。")
         evidence = [self._parse_evidence(item, default_input_type="literature_chat") for item in evidence_payload]
         return (
             self._require_str_list(payload, "profile_signals"),
@@ -741,7 +753,7 @@ class OpenAICompatibleProvider:
         if user_message.task_type != "project_discussion":
             evidence_payload = payload.get("evidence_candidates", [])
             if not isinstance(evidence_payload, list):
-                raise RuntimeError("云模型返回的 evidence_candidates 格式不正确。")
+                raise ProviderError("format", "云模型返回的 evidence_candidates 格式不正确。")
             evidence = [self._parse_evidence(item, default_input_type=user_message.input_type) for item in evidence_payload]
         return (
             self._require_str(payload, "assistant_reply"),
@@ -778,6 +790,13 @@ class OpenAICompatibleProvider:
             },
         )
 
+    def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.responses_stream:
+            payload["stream"] = True
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        return chat_message(self.base_url, self.api_key, payload, wire_api=self.wire_api)
+
     def chat_with_tools(
         self,
         system_prompt: str,
@@ -790,47 +809,30 @@ class OpenAICompatibleProvider:
         current_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *messages]
 
         for step in range(max_steps):
-            payload_dict: dict[str, Any] = {
-                "model": self.model,
-                "messages": current_messages,
-                "temperature": 0.7,
-            }
+            payload_dict: dict[str, Any] = {"model": self.model, "messages": current_messages}
             if tools:
                 payload_dict["tools"] = tools
-            payload = json.dumps(payload_dict).encode("utf-8")
-            request = urllib.request.Request(
-                f"{self.base_url}/chat/completions",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.api_key}",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    body = json.loads(response.read().decode("utf-8"))
-            except urllib.error.URLError as exc:
-                raise RuntimeError(f"云模型请求失败：{exc}") from exc
-
-            choice = body.get("choices", [{}])[0]
-            message = choice.get("message", {})
-            finish_reason = choice.get("finish_reason", "")
+            message = self._request(payload_dict)
 
             # 部分 OpenAI-compatible 服务返回 tool_calls 时 finish_reason 不一定是
             # "tool_calls"，只要消息里带 tool_calls 就按工具调用处理。
             if message.get("tool_calls"):
+                calls = message["tool_calls"]
+                if not isinstance(calls, list) or not all(
+                    isinstance(tc, dict) and isinstance(tc.get("function"), dict) for tc in calls
+                ):
+                    raise ProviderError("format", "模型返回的工具调用格式不正确，请检查是否支持工具调用。")
                 current_messages.append(message)
-                for tc in message["tool_calls"]:
+                for tc in calls:
                     fn = tc.get("function", {})
                     tool_name = fn.get("name", "")
                     raw_args = fn.get("arguments", "{}")
                     try:
                         args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                     except json.JSONDecodeError:
-                        args = {}
+                        raise ProviderError("format", "模型返回了无效的工具参数，未执行该调用。") from None
                     if not isinstance(args, dict):
-                        args = {}
+                        raise ProviderError("format", "模型返回的工具参数不是对象，未执行该调用。")
                     if tool_executor:
                         try:
                             result = tool_executor(tool_name, args)
@@ -846,10 +848,7 @@ class OpenAICompatibleProvider:
                     })
                 continue
 
-            content = message.get("content", "")
-            if isinstance(content, list):
-                content = "\n".join(item.get("text", "") for item in content if isinstance(item, dict))
-            return str(content).strip(), trace
+            return message_text(message), trace
 
         # 工具轮次触顶：返回已完成工具调用的部分结果，而不是空字符串。
         if trace:
@@ -861,61 +860,52 @@ class OpenAICompatibleProvider:
             return "\n".join(lines), trace
         return f"已达到工具调用轮次上限（{max_steps} 轮），本步未产出可用结果。", trace
 
+    def compose_candidate(self, instruction: str, context: dict[str, str]) -> str:
+        # The candidate is an editable document, not a structured workflow response.
+        raw = self.chat(instruction + " 直接返回中文文本，不要 JSON 包装或代码块。",
+                        json.dumps(context, ensure_ascii=False), structured=False)
+        text = self._unfence(raw)
+        if text.startswith("{"):
+            # Older prompts and some gateways still return a JSON content envelope.
+            return self._require_str(self._parse_json_object(text), "content")
+        if not text:
+            raise ProviderError("empty", "模型未返回可用的候选内容，请调整要求后重试。")
+        return text
+
     def _chat_json(self, system_prompt: str, user_payload: dict[str, Any]) -> dict[str, Any]:
         user_prompt = json.dumps(user_payload, ensure_ascii=False, indent=2)
-        raw = self.chat(system_prompt, user_prompt)
-        return self._parse_json_object(raw)
+        return self._parse_json_object(self.chat(system_prompt, user_prompt))
 
-    def chat(self, system_prompt: str, user_prompt: str) -> str:
-        payload = json.dumps(
-            {
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.7,
-                "response_format": {"type": "json_object"},
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"云模型请求失败：{exc}") from exc
-        choice = body.get("choices", [{}])[0]
-        message = choice.get("message", {})
-        content = message.get("content", "")
-        if isinstance(content, list):
-            text_parts = [item.get("text", "") for item in content if isinstance(item, dict)]
-            return "\n".join(part for part in text_parts if part).strip()
-        return str(content).strip()
+    def chat(self, system_prompt: str, user_prompt: str, *, structured: bool = True) -> str:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if structured:
+            payload["response_format"] = {"type": "json_object"}
+        return message_text(self._request(payload))
+
+    @staticmethod
+    def _unfence(raw: str) -> str:
+        text = raw.strip()
+        match = re.fullmatch(r"```(?:json|text|markdown|md)?\s*(.*?)\s*```", text, re.IGNORECASE | re.DOTALL)
+        return match[1].strip() if match else text
 
     def _parse_json_object(self, raw: str) -> dict[str, Any]:
-        candidate = raw.strip()
-        if candidate.startswith("```"):
-            candidate = re.sub(r"^```(?:json)?\s*", "", candidate)
-            candidate = re.sub(r"\s*```$", "", candidate)
         try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"云模型返回了无法解析的 JSON：{exc}") from exc
+            payload = json.loads(self._unfence(raw))
+        except json.JSONDecodeError:
+            raise ProviderError("format", "云模型返回了无法解析的 JSON，请检查模型是否支持结构化输出。") from None
         if not isinstance(payload, dict):
-            raise RuntimeError("云模型返回的 JSON 顶层必须是对象。")
+            raise ProviderError("format", "云模型返回的 JSON 顶层必须是对象。")
         return payload
 
     def _parse_evidence(self, item: Any, default_input_type: str) -> ProfileEvidence:
         if not isinstance(item, dict):
-            raise RuntimeError("云模型返回的 evidence_candidates 项格式不正确。")
+            raise ProviderError("format", "云模型返回的 evidence_candidates 项格式不正确。")
         tags = self._require_str_list(item, "tags")
         return ProfileEvidence(
             evidence_id=self._require_str(item, "evidence_id"),
@@ -932,13 +922,13 @@ class OpenAICompatibleProvider:
     def _require_str(self, payload: dict[str, Any], key: str) -> str:
         value = payload.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise RuntimeError(f"云模型返回缺少有效字段：{key}")
+            raise ProviderError("format", f"云模型返回缺少有效字段：{key}")
         return value.strip()
 
     def _require_str_list(self, payload: dict[str, Any], key: str) -> list[str]:
         value = payload.get(key)
         if not isinstance(value, list):
-            raise RuntimeError(f"云模型返回缺少有效字段：{key}")
+            raise ProviderError("format", f"云模型返回缺少有效字段：{key}")
         items = [str(item).strip() for item in value if str(item).strip()]
         if key.endswith("_versions"):
             return items
@@ -952,7 +942,7 @@ class OpenAICompatibleProvider:
 
 
 def create_provider(config: AppConfig, prompts: PromptRepository) -> ProviderRuntime:
-    configured_provider = (config.provider_name or "mimo").strip().lower()
+    configured_provider = (config.provider_name or "openai_compatible").strip().lower()
     if configured_provider == "heuristic":
         return ProviderRuntime(
             provider=HeuristicProvider(),
@@ -992,6 +982,9 @@ def create_provider(config: AppConfig, prompts: PromptRepository) -> ProviderRun
         model=config.llm_model or "",
         prompts=prompt_bundle,
         provider_name=resolved_provider,
+        wire_api=config.llm_wire_api,
+        reasoning_effort=config.llm_reasoning_effort,
+        responses_stream=config.llm_responses_stream,
     )
     base_url_hint = _mask_base_url(config.llm_base_url or "")
     model_hint = config.llm_model or "<unset>"
@@ -1001,7 +994,8 @@ def create_provider(config: AppConfig, prompts: PromptRepository) -> ProviderRun
         active_provider=resolved_provider,
         runtime_mode="remote",
         used_fallback=False,
-        startup_message=f"Provider: {resolved_provider} (remote OpenAI-compatible) | base_url={base_url_hint} | model={model_hint}",
+        startup_message=(f"Provider: {resolved_provider} (remote OpenAI-compatible) | base_url={base_url_hint}"
+                         f" | model={model_hint} | wire_api={config.llm_wire_api} | stream={str(provider.responses_stream).lower()}"),
     )
 
 
@@ -1013,6 +1007,7 @@ def _normalize_provider_name(name: str) -> str:
         "openai": "openai",
         "gpt": "openai",
         "deepseek": "deepseek",
+        "liangrekui": "liangrekui",
     }
     return aliases.get(name, "openai_compatible")
 
@@ -1022,7 +1017,10 @@ def _has_remote_config(config: AppConfig) -> bool:
 
 
 def _mask_base_url(base_url: str) -> str:
-    if not base_url:
-        return "<unset>"
-    match = re.match(r"^(https?://[^/]+)", base_url)
-    return match.group(1) if match else base_url
+    try:
+        parts = urlsplit(base_url)
+        if parts.scheme in {"https", "http"} and parts.hostname:
+            return f"{parts.scheme}://{parts.hostname}"
+    except ValueError:
+        pass
+    return "<invalid URL>"

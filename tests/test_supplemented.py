@@ -57,6 +57,88 @@ def tool_call_response(name: str = "list_objects") -> dict:
 
 
 class DotenvTests(unittest.TestCase):
+    def test_project_model_wins_locally_but_not_in_server_mode(self) -> None:
+        env = {
+            "LITERARY_AI_PROVIDER": "mimo",
+            "LITERARY_AI_BASE_URL": "https://deployment.invalid/v1",
+            "LITERARY_AI_API_KEY": "deployment-key",
+            "LITERARY_AI_MODEL": "deployment-model",
+            "LITERARY_AI_WIRE_API": "openai_chat",
+            "LITERARY_AI_REASONING_EFFORT": "medium",
+            "LITERARY_AI_APP_PASSWORD": "deployment-password",
+            "LITERARY_AI_AUTH_SECRET": "deployment-secret",
+            "LITERARY_AI_VAULT_DIR": "demo-vault",
+            "LITERARY_AI_DATA_DIR": "demo-data",
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "LITERARY_AI_PROVIDER=openai_compatible\n"
+                "LITERARY_AI_BASE_URL=https://project.invalid/v1\n"
+                "LITERARY_AI_API_KEY=project-key\n"
+                "LITERARY_AI_MODEL=project-model\n"
+                "LITERARY_AI_VAULT_DIR=vault\nLITERARY_AI_DATA_DIR=data\n"
+                "LITERARY_AI_APP_PASSWORD=file-password\nLITERARY_AI_AUTH_SECRET=file-secret\n",
+                encoding="utf-8-sig",
+            )
+            local = AppConfig.from_root(root)
+            self.assertEqual(local.model_source, ".env")
+            self.assertEqual((local.llm_wire_api, local.llm_reasoning_effort), ("responses", ""))
+            self.assertEqual((local.provider_name, local.llm_base_url, local.llm_api_key, local.llm_model),
+                             ("openai_compatible", "https://project.invalid/v1", "project-key", "project-model"))
+            self.assertEqual(local.vault_dir, (root / "demo-vault").resolve())
+            self.assertEqual(local.data_dir, (root / "demo-data").resolve())
+            self.assertEqual((local.app_password, local.auth_secret), ("deployment-password", "deployment-secret"))
+            self.assertEqual(os.environ["LITERARY_AI_API_KEY"], "deployment-key")
+
+            os.environ["LITERARY_AI_DEPLOYMENT_MODE"] = "server"
+            server = AppConfig.from_root(root)
+            self.assertEqual(server.model_source, "environment")
+            self.assertEqual((server.llm_wire_api, server.llm_reasoning_effort), ("chat", "medium"))
+            self.assertEqual((server.provider_name, server.llm_base_url, server.llm_api_key, server.llm_model),
+                             ("mimo", "https://deployment.invalid/v1", "deployment-key", "deployment-model"))
+
+    def test_partial_model_settings_never_mix_address_and_key(self) -> None:
+        env = {"LITERARY_AI_API_KEY": "old-key", "LITERARY_AI_AUTH_SECRET": "test-secret"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "LITERARY_AI_BASE_URL=https://project.invalid/v1\nLITERARY_AI_MODEL=new-model\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(AppConfig.from_root(root).llm_api_key)
+            self.assertNotIn("LITERARY_AI_BASE_URL", os.environ)
+            os.environ["LITERARY_AI_DEPLOYMENT_MODE"] = "server"
+            self.assertIsNone(AppConfig.from_root(root).llm_base_url)
+
+    def test_local_env_only_and_explicit_offline_project(self) -> None:
+        env = {"LITERARY_AI_MODEL": "old-model", "LITERARY_AI_AUTH_SECRET": "test-secret"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp)
+            self.assertEqual(AppConfig.from_root(root).llm_model, "old-model")
+            (root / ".env").write_text("LITERARY_AI_PROVIDER=heuristic\n", encoding="utf-8")
+            offline = AppConfig.from_root(root)
+            self.assertEqual(offline.provider_name, "heuristic")
+            self.assertIsNone(offline.llm_model)
+
+    def test_relative_storage_paths_are_resolved_from_app_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "app"
+            root.mkdir()
+            env = {
+                "LITERARY_AI_VAULT_DIR": "private-vault",
+                "LITERARY_AI_DATA_DIR": "runtime/data",
+                "LITERARY_AI_SESSION_FILE": "runtime/sessions/state.json",
+                "LITERARY_AI_AUTH_SECRET": "test-secret",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                config = AppConfig.from_root(root)
+
+            self.assertEqual(config.vault_dir, (root / "private-vault").resolve())
+            self.assertEqual(config.data_dir, (root / "runtime/data").resolve())
+            self.assertEqual(config.session_file, (root / "runtime/sessions/state.json").resolve())
+            self.assertEqual(config.logs_dir, (root / "runtime/data/logs").resolve())
+
     def test_load_dotenv_injects_without_overriding(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / ".env"
@@ -179,6 +261,7 @@ class AgentGuardrailTests(unittest.TestCase):
             base_url="https://example.invalid/v1",
             api_key="test-key",
             model="test-model",
+            wire_api="chat",
             prompts={},
         )
 

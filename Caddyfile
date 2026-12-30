@@ -1,0 +1,8 @@
+{$LITERARY_AI_PUBLIC_HOST} {
+    encode gzip
+    reverse_proxy literary-ai:8765
+    log {
+        output stdout
+        format console
+    }
+}
