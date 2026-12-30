@@ -31,6 +31,51 @@ def message(*texts):
             "content": [{"type": "output_text", "text": t} for t in texts]}
 
 
+class ModelProfileTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = patch.dict(os.environ, {"LITERARY_AI_AUTH_SECRET": "test", "LITERARY_AI_PROVIDER": "heuristic",
+                                      "LITERARY_AI_API_KEY": "stale", "LITERARY_AI_WIRE_API": "chat"}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def config(self, text):
+        (self.root / ".env").write_text(text, encoding="utf-8")
+        return AppConfig.from_root(self.root)
+
+    def test_deepseek_profiles_ignore_obsolete_windows_settings(self):
+        for name in ("flash", "pro"):
+            cfg = self.config(f"LITERARY_AI_DEFAULT_MODEL=deepseek_{name}\n"
+                              "DEEPSEEK_BASE_URL=https://api.deepseek.com\nDEEPSEEK_API_KEY=demo\n"
+                              "DEEPSEEK_FLASH_MODEL=flash\nDEEPSEEK_PRO_MODEL=pro\nGPT_API_KEY=other\n")
+            self.assertEqual((cfg.provider_name, cfg.llm_model, cfg.llm_api_key, cfg.model_source),
+                             ("deepseek", name, "demo", ".env"))
+            self.assertEqual(chat_endpoint(cfg.llm_base_url, cfg.llm_wire_api), "https://api.deepseek.com/responses")
+            self.assertTrue(cfg.llm_responses_stream)
+
+    def test_profile_never_borrows_credentials_or_silently_changes_model(self):
+        with self.assertRaisesRegex(ValueError, "DEEPSEEK_API_KEY"):
+            self.config("LITERARY_AI_DEFAULT_MODEL=deepseek_flash\nDEEPSEEK_BASE_URL=https://model.invalid\n"
+                        "DEEPSEEK_FLASH_MODEL=flash\nGPT_API_KEY=gpt-key\nLITERARY_AI_API_KEY=old")
+        with self.assertRaisesRegex(ValueError, "DEFAULT_MODEL"):
+            self.config("LITERARY_AI_DEFAULT_MODEL=unknown")
+        self.assertEqual(self.config("LITERARY_AI_DEFAULT_MODEL=heuristic").provider_name, "heuristic")
+
+    def test_gpt_profile_supports_existing_aliases(self):
+        for fields in ("GPT_MODEL=gpt-test\nGPT_API_KEY=demo", "GPT_AI_MODEL=gpt-test\nGPT_LITERARY_AI_API_KEY=demo"):
+            cfg = self.config("LITERARY_AI_DEFAULT_MODEL=gpt\nGPT_BASE_URL=https://model.invalid/v1\n" + fields)
+            self.assertEqual((cfg.llm_model, cfg.llm_api_key, cfg.llm_wire_api), ("gpt-test", "demo", "responses"))
+
+    def test_server_profile_takes_precedence_and_respects_explicit_chat_endpoint(self):
+        os.environ.update(LITERARY_AI_DEPLOYMENT_MODE="server", LITERARY_AI_DEFAULT_MODEL="deepseek_pro",
+                          DEEPSEEK_API_KEY="server-test", DEEPSEEK_PRO_MODEL="pro",
+                          DEEPSEEK_BASE_URL="https://model.invalid/chat/completions")
+        cfg = self.config("LITERARY_AI_DEFAULT_MODEL=gpt")
+        self.assertEqual((cfg.model_source, cfg.llm_wire_api, cfg.llm_model), ("environment", "chat", "pro"))
+
+
 class ProtocolConfigTests(unittest.TestCase):
     def test_default_protocol_preserves_prefix_query_and_full_urls(self):
         for base, path in [

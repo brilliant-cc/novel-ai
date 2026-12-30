@@ -151,6 +151,19 @@ LITERARY_AI_API_KEY=your-api-key
 
 Windows 旧模型变量可选清理：按 `Win + R`，运行 `sysdm.cpl` → 高级 → 环境变量，只删除确认不再使用的模型变量，不要删除口令或认证密钥。重新打开终端后再启动。
 
+#### 可选：在配置文件中切换 DeepSeek 和 GPT
+
+参考 `.env.example` 的分组配置。将 `LITERARY_AI_DEFAULT_MODEL` 设为下表其中一项，再重启服务（示例模式也要重新打开）。这是启动时选模型，不是网页下拉切换。
+
+| 选择值 | 必填配置 |
+| --- | --- |
+| `deepseek_flash` | `DEEPSEEK_BASE_URL`、`DEEPSEEK_API_KEY`、`DEEPSEEK_FLASH_MODEL` |
+| `deepseek_pro` | `DEEPSEEK_BASE_URL`、`DEEPSEEK_API_KEY`、`DEEPSEEK_PRO_MODEL` |
+| `gpt` | `GPT_BASE_URL`、`GPT_API_KEY`、`GPT_MODEL` |
+| `heuristic` | 无，明确使用本地模式 |
+
+分组模式只读取选中组的模型参数，不借用其他组或旧环境变量的密钥。未填齐所选组会提示缺少的变量名。DeepSeek 组使用 `https://api.deepseek.com` 时请求 `/responses`，默认开启 Responses 流式接收；如需 Chat，填写完整的 `/chat/completions` 地址。未设置选择值则保留原来的单模型规则。
+
 #### 快速创作提示模型错误时
 
 快速创作输入框下方只显示模型名，离线时显示「本地模式」。右上角保留主题切换和退出入口。服务商、协议、流式设置和配置来源请看启动日志的 `Provider:` 行。页面仍显示旧标签时按 `Ctrl+F5`；修改 `.env` 后则需重启服务，单纯刷新不会重新加载配置。

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import secrets
 from collections import ChainMap
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,9 +11,50 @@ from .remote import ProviderError, chat_endpoint, resolve_wire_api
 
 
 MODEL_KEYS = (
+    "LITERARY_AI_DEFAULT_MODEL",
     "LITERARY_AI_PROVIDER", "LITERARY_AI_BASE_URL", "LITERARY_AI_API_KEY", "LITERARY_AI_MODEL",
     "LITERARY_AI_WIRE_API", "LITERARY_AI_REASONING_EFFORT", "LITERARY_AI_RESPONSES_STREAM",
 )
+
+
+def _selected_model(source: Mapping[str, str]) -> Mapping[str, str]:
+    """Resolve one explicitly selected profile without borrowing another profile's credentials."""
+    profile = source.get("LITERARY_AI_DEFAULT_MODEL", "").strip().lower()
+    if not profile:
+        return source
+    if profile == "heuristic":
+        return {"LITERARY_AI_PROVIDER": "heuristic"}
+    if profile not in ("deepseek_flash", "deepseek_pro", "gpt"):
+        raise ValueError("LITERARY_AI_DEFAULT_MODEL 仅支持 deepseek_flash、deepseek_pro、gpt 或 heuristic。")
+
+    def required(name: str, alias: str = "") -> str:
+        value = source.get(name, source.get(alias, "") if alias else "").strip()
+        if not value:
+            raise ValueError(f"模型配置 {profile} 缺少 {name}。")
+        return value
+
+    if profile == "gpt":
+        provider = source.get("GPT_PROVIDER") or source.get("GPT_AI_PROVIDER") or "gpt"
+        base = required("GPT_BASE_URL")
+        key = required("GPT_API_KEY", "GPT_LITERARY_AI_API_KEY")
+        model = required("GPT_MODEL", "GPT_AI_MODEL")
+    else:
+        provider = "deepseek"
+        base = required("DEEPSEEK_BASE_URL")
+        key = required("DEEPSEEK_API_KEY")
+        model = required(profile.upper() + "_MODEL")
+        # An official host without a path uses /responses, not the generic /v1 prefix.
+        if base.rstrip("/").lower() == "https://api.deepseek.com":
+            base = base.rstrip("/") + "/responses"
+
+    return {
+        "LITERARY_AI_PROVIDER": provider,
+        "LITERARY_AI_BASE_URL": base,
+        "LITERARY_AI_API_KEY": key,
+        "LITERARY_AI_MODEL": model,
+        "LITERARY_AI_WIRE_API": resolve_wire_api(base),
+        "LITERARY_AI_RESPONSES_STREAM": "auto" if profile == "gpt" else "true",
+    }
 
 
 def _read_dotenv(path: str | Path) -> dict[str, str]:
@@ -102,7 +144,7 @@ class AppConfig:
         use_project_model = any(key in project for key in MODEL_KEYS) and (
             deployment_mode == "local" or not any(key in os.environ for key in MODEL_KEYS)
         )
-        model = project if use_project_model else os.environ
+        model = _selected_model(project if use_project_model else os.environ)
 
         vault_dir = _resolve_config_path(settings.get("LITERARY_AI_VAULT_DIR", "vault"), root_dir)
         data_dir = _resolve_config_path(settings.get("LITERARY_AI_DATA_DIR", "data"), root_dir)
